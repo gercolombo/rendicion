@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v8
+/* Rendición de gastos — prototipo v9
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -168,7 +168,7 @@ function abrirCapa(cerrar) { capa = cerrar; history.pushState({ ...history.state
 function cerrarCapa() { if (capa) history.back(); }
 
 async function pintar() {
-  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, resumen: vResumen, elegir: vElegir, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
+  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, resumen: vResumen, elegir: vElegir, asignar: vAsignar, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
   await f();
 }
 
@@ -248,7 +248,7 @@ async function vInicio() {
   conectar('#i-gasto', 'click', () => ir('gasto', { pagoInicial: 'Tarjeta' }));
   conectar('#i-resumen', 'change', cargarResumen);
   conectar('#i-nueva', 'click', () => ir('nueva'));
-  conectar('#i-bandeja', 'click', async () => { const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b); ir('gasto', {}, { compartido: f }); });
+  conectar('#i-bandeja', 'click', () => ir('asignar'));
   document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => ir('gasto', { gid: b.dataset.g })));
   document.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => ir('rendicion', { rid: b.dataset.r, pago: 'Tarjeta' })));
 }
@@ -362,6 +362,36 @@ async function vRendicion() {
   });
 }
 
+// ---------- Vista previa del comprobante ----------
+// Para un PDF muestra la parte de arriba de la primera página; tocándola se abre entero.
+const MINIATURAS = new WeakMap();
+async function miniaturaPdf(blob, ancho = 700) {
+  if (MINIATURAS.has(blob)) return MINIATURAS.get(blob);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+  const pag = await pdf.getPage(1);
+  const vp = pag.getViewport({ scale: ancho / pag.getViewport({ scale: 1 }).width });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(Math.min(vp.height, vp.width * 0.6));
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  await pag.render({ canvasContext: g, viewport: vp }).promise;
+  const url = c.toDataURL('image/jpeg', 0.85); MINIATURAS.set(blob, url); return url;
+}
+function vistaPrevia(archivo, textoVacio) {
+  if (!archivo) return `<div class="preview" id="g-prev">${esc(textoVacio)}</div>`;
+  if (archivo.tipo === 'img') return '<div class="preview" id="g-prev"><img alt="Foto del comprobante"></div>';
+  return `<button class="preview pdf" id="g-prev" aria-label="Ver el PDF completo"><span class="cargando">Armando la vista previa…</span><span class="etq">PDF · ${archivo.paginas} ${archivo.paginas === 1 ? 'página' : 'páginas'} · tocá para verlo</span></button>`;
+}
+function mostrarPrevia(archivo) {
+  const caja = $('#g-prev'); if (!caja || !archivo) return;
+  if (archivo.tipo === 'img') { caja.querySelector('img').src = URL.createObjectURL(archivo.blob); return; }
+  caja.addEventListener('click', () => verPdf({ nombre: archivo.nombre, blob: archivo.blob }));
+  miniaturaPdf(archivo.blob).then(url => {
+    if (!caja.isConnected) return;
+    const img = document.createElement('img'); img.className = 'mini'; img.alt = 'Primera página del PDF'; img.src = url;
+    caja.querySelector('.cargando').replaceWith(img);
+  }).catch(() => { const t = caja.querySelector('.cargando'); if (t) t.textContent = `PDF: ${archivo.nombre}`; });
+}
+
 // ---------- Cargar / editar gasto ----------
 async function vGasto() {
   const editando = vista.gid ? await uno('gastos', vista.gid) : null;
@@ -374,6 +404,21 @@ async function vGasto() {
   const linea = st.resumen || null; // consumo del resumen de la tarjeta: fecha e importe fijos
   const esPropina = linea && /PROPINA/i.test(linea.detalle);
   const enBolsa = linea ? (await todos('gastos')).filter(x => !x.rendicion && x.pago === 'Tarjeta').length : 0;
+  if (editando) await kvSet('ultimoGasto', { gid: editando.id, t: Date.now() });
+  // Por qué este gasto figura "para revisar" (según lo guardado).
+  const problemas = [];
+  if (editando && linea) {
+    const tk = editando.ticket;
+    if (editando.dudoso && tk) {
+      if (tk.importe !== linea.importe) problemas.push(`El importe de tu ticket ($ ${pesos(tk.importe)}) no coincide con el del resumen ($ ${pesos(linea.importe)}).`);
+      if (tk.fecha !== linea.fecha) problemas.push(`La fecha de tu ticket (${fCorta(tk.fecha)}) no coincide con la del resumen (${fCorta(linea.fecha)}).`);
+    }
+    if (editando.revisar) {
+      if (esPropina) problemas.push(editando.tipo ? `Es una propina: la app la puso como ${editando.tipo.toLowerCase()}, igual que la comida del mismo comercio. Confirmalo.` : 'Es una propina y la app no encontró la comida del mismo comercio: elegí si fue almuerzo o cena.');
+      else problemas.push(editando.tipo ? `La app eligió "${editando.tipo}" por el nombre del comercio (${linea.detalle}). Confirmalo o elegí otro tipo.` : `La app no reconoció el comercio (${linea.detalle}): elegí el tipo de gasto.`);
+      if (!editando.archivo) problemas.push('No tiene comprobante: sacá una foto, adjuntá la imagen o el PDF, elegí uno de Gastos sin rendir, o dejalo sin comprobante.');
+    }
+  }
 
   // Devuelve partes del concepto: las confirmadas en negro y las sugeridas (no elegidas) en gris.
   const partesConcepto = () => {
@@ -395,20 +440,22 @@ async function vGasto() {
 
   const pintarForm = () => {
     const lista = st.mas ? TIPOS_TOP.concat(TIPOS_RESTO) : (st.tipo && !TIPOS_TOP.includes(st.tipo) ? TIPOS_TOP.concat([st.tipo]) : TIPOS_TOP);
-    const difTicket = linea && st.ticket && (st.ticket.importe !== linea.importe || st.ticket.fecha !== linea.fecha);
     $('#app').innerHTML = encabezado({ titulo: !editando ? 'Nuevo gasto' : (linea ? 'Gasto del resumen' : 'Editar gasto'), sub: r ? r.destino : 'Gastos sin rendir', atras: true }) + `
     <main>
       ${linea ? `<div class="tarjeta" style="display:flex;flex-direction:column;gap:6px">
         <div class="nota" style="font-weight:600;color:var(--sub)">Del resumen de la tarjeta</div>
         <div class="fila-dato"><span>${fCorta(linea.fecha)} · ${esc(linea.detalle)}</span><b>$ ${pesos(linea.importe)}</b></div>
-        ${difTicket ? `<div class="nota">Tu ticket: $ ${pesos(st.ticket.importe)} del ${fCorta(st.ticket.fecha)}. En la planilla van la fecha y el importe del resumen.</div>` : ''}
       </div>` : ''}
+      ${problemas.length ? `<div class="aviso caja-revisar"><b>Para revisar</b><ul>${problemas.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        ${editando.dudoso ? '<div>En la planilla van la fecha y el importe del resumen. Si cargaste mal tu ticket, corregilo en "3 · Datos". Si el ticket no es de este consumo, tocá "Este comprobante no es de este gasto".</div>' : ''}
+        <div>Cuando esté bien, tocá <b>Guardar gasto</b> y deja de figurar para revisar.</div></div>` : ''}
       <section><h2>1 · Comprobante</h2>
-        <div class="preview" id="g-prev">${st.archivo ? (st.archivo.tipo === 'pdf' ? `PDF cargado: ${esc(st.archivo.nombre)}<br>${st.archivo.paginas} página(s)` : '<img alt="Foto del comprobante">') : (st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}</div>
+        ${vistaPrevia(st.archivo, st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}
         ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="nota">${st.archivo.copias ? `Las ${st.archivo.paginas} páginas parecen copias (original, duplicado…): se incluye solo la primera.` : `Se incluyen las ${st.archivo.paginas} páginas.`} <button class="enlace" id="g-pg">${st.todasPaginas ? 'Incluir solo la primera' : 'Incluir todas'}</button></div>` : ''}
-        <div class="grid3">
-          <label class="op" style="display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer">Sacar foto<input type="file" accept="image/*" capture="environment" id="g-cam" class="oculto"></label>
-          <label class="op" style="display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer">PDF o captura<input type="file" accept="image/*,application/pdf,.pdf" id="g-arch" class="oculto"></label>
+        <div class="grid2">
+          <label class="op op-arch">Sacar foto<input type="file" accept="image/*" capture="environment" id="g-cam" class="oculto"></label>
+          <label class="op op-arch">Imagen o captura<input type="file" accept="image/*" id="g-img" class="oculto"></label>
+          <label class="op op-arch">PDF<input type="file" accept="application/pdf,.pdf" id="g-pdf" class="oculto"></label>
           <button class="op" id="g-sin">Sin comprobante</button>
         </div>
         ${linea && !st.archivo && enBolsa ? `<button class="btn sec chico" id="g-elegir">Elegir de Gastos sin rendir (${enBolsa})</button>` : ''}
@@ -429,7 +476,9 @@ async function vGasto() {
              <div class="concepto">${partesConcepto().length ? partesConcepto().map(([t, sug]) => `<span class="${sug || st.revisar ? 'sug' : ''}">${esc(t)}</span>`).join('') : `<span class="sug">${esc(st.concepto || 'Elegí el tipo de gasto')}</span>`}
              <button class="enlace" id="g-editar">Editar</button></div>
              ${st.revisar || partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
-        ${linea ? '' : `<label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
+        ${linea ? (st.ticket ? `<div class="nota">En la planilla van la fecha y el importe del resumen. Estos son los de tu ticket, por si los cargaste mal:</div>
+        <label class="campo">Importe de tu ticket ($)<input id="g-timp" class="monto" inputmode="decimal" value="${pesos(st.ticket.importe)}"></label>
+        <label class="campo">Fecha de tu ticket<input id="g-tfecha" type="date" value="${st.ticket.fecha}"></label>` : '') : `<label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
         <label class="campo"><span>Fecha de pago <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Forma de pago</span>
           <div class="segm"><button data-pago="Tarjeta" class="${st.pago === 'Tarjeta' ? 'si' : ''}">Tarjeta</button><button data-pago="Efectivo" class="${st.pago === 'Efectivo' ? 'si' : ''}">Efectivo</button></div>
@@ -441,13 +490,14 @@ async function vGasto() {
       ${editando && !linea ? '<button class="btn peligro chico" id="g-borrar">Eliminar gasto</button>' : ''}
       <div class="nota" style="text-align:center">Funciona sin señal. Los datos quedan en tu celular.</div>
     </main>`;
-    if (st.archivo && st.archivo.tipo === 'img') $('#g-prev img').src = URL.createObjectURL(st.archivo.blob);
+    mostrarPrevia(st.archivo);
     const leer = () => {
       if ($('#g-conc')) st.concepto = $('#g-conc').value; st.nota = $('#g-nota').value;
       if (!linea) { st.fecha = $('#g-fecha').value; st.importe = centavos($('#g-imp').value); }
+      if (linea && st.ticket && $('#g-timp')) { const c = centavos($('#g-timp').value); st.ticket = { importe: c != null && c > 0 ? c : st.ticket.importe, fecha: $('#g-tfecha').value || st.ticket.fecha }; }
     };
     const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm(); };
-    conectar('#g-cam', 'change', tomar); conectar('#g-arch', 'change', tomar);
+    conectar('#g-cam', 'change', tomar); conectar('#g-img', 'change', tomar); conectar('#g-pdf', 'change', tomar);
     conectar('#g-sin', 'click', () => { leer(); st.archivo = null; st.ticket = null; st.sinComprobante = true; pintarForm(); });
     conectar('#g-pg', 'click', () => { leer(); st.todasPaginas = !st.todasPaginas; pintarForm(); });
     document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => {
@@ -463,6 +513,8 @@ async function vGasto() {
     document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); st.noches = +b.dataset.no; pintarForm(); }));
     conectar('#g-imp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
     conectar('#g-imp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
+    conectar('#g-timp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
+    conectar('#g-timp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
     conectar('#atras', 'click', () => volver());
     conectar('#g-elegir', 'click', () => ir('elegir', { gid: st.id }));
     conectar('#g-separar', 'click', async () => {
@@ -549,6 +601,39 @@ function leerResumen(lineas, tarjeta) {
   const suma = t.consumos.reduce((a, c) => a + c.importe, 0);
   t.consumos.forEach((c, i) => { c.n = i; });
   return { vencimiento, cierre, cierreAnterior, tarjeta: t.numero, titular: t.titular, consumos: t.consumos, total: t.total, cuadra: suma === t.total };
+}
+
+// ---------- Comprobante compartido desde otra app (WhatsApp, Archivos…) ----------
+// Pregunta a qué gasto va: uno nuevo o uno que todavía no tiene comprobante.
+async function vAsignar() {
+  const bandeja = (await kvGet('bandeja')) || []; const f = bandeja[0];
+  if (!f) return volverA('inicio');
+  const rs = await todos('rendiciones'); const abiertas = new Set(rs.filter(r => !r.enviada).map(r => r.id));
+  let lista = (await todos('gastos')).filter(g => !g.archivo && (!g.rendicion || abiertas.has(g.rendicion))).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const ult = await kvGet('ultimoGasto');
+  const reciente = ult && Date.now() - ult.t < 30 * 60e3 ? lista.find(g => g.id === ult.gid) : null;
+  if (reciente) lista = [reciente, ...lista.filter(g => g !== reciente)];
+  const dondeEsta = g => g.rendicion ? (rs.find(r => r.id === g.rendicion) || {}).destino || '' : 'Gastos sin rendir';
+  const archivo = { tipo: f.tipo === 'application/pdf' || /\.pdf$/i.test(f.nombre || '') ? 'pdf' : 'img', blob: f.blob, nombre: f.nombre || 'comprobante', paginas: 1 };
+  $('#app').innerHTML = encabezado({ titulo: 'Comprobante recibido', sub: f.nombre || '', atras: true }) + `
+  <main>
+    ${vistaPrevia(archivo, '')}
+    ${bandeja.length > 1 ? `<div class="nota">Recibiste ${bandeja.length} archivos: este es el primero.</div>` : ''}
+    <button class="btn" id="a-nuevo">+ Crear un gasto nuevo con este comprobante</button>
+    <section><h2>O agregalo a un gasto sin comprobante</h2>
+      ${lista.length ? `<ul class="lista">${lista.map(g => `<li><button data-g="${g.id}"><div class="txt"><b class="${g.revisar ? 'sug' : ''}">${esc(g.concepto || 'Gasto')}</b><span>${g === reciente ? '<span class="revisar">El último que abriste</span> · ' : ''}${fCorta(g.fecha)} · ${esc(dondeEsta(g))}</span></div><div class="imp">$ ${pesos(g.importe)}</div></button></li>`).join('')}</ul>`
+        : '<div class="vacio">No hay gastos sin comprobante.</div>'}
+    </section>
+  </main>`;
+  if (archivo.tipo === 'pdf') { const et = $('#g-prev .etq'); if (et) et.textContent = 'PDF · tocá para verlo'; }
+  mostrarPrevia(archivo);
+  conectar('#atras', 'click', () => volver());
+  const tomar = async () => { const b = (await kvGet('bandeja')) || []; const x = b.shift(); await kvSet('bandeja', b); return x; };
+  conectar('#a-nuevo', 'click', async () => cambiar('gasto', { pagoInicial: 'Tarjeta' }, { compartido: await tomar() }));
+  document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', async () => {
+    const g = lista.find(x => x.id === b.dataset.g);
+    cambiar('gasto', { rid: g.rendicion || undefined, gid: g.id }, { compartido: await tomar() });
+  }));
 }
 
 // ---------- Cargar el resumen y armar la rendición ----------
@@ -1001,11 +1086,11 @@ async function pdfAImagenes(bytes, todas) {
   if (params.get('compartido')) {
     history.replaceState(null, '', location.pathname);
     if (CONFIG) {
-      const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b);
+      const f = ((await kvGet('bandeja')) || [])[0];
       if (f) {
-        // Arma el camino Inicio > Gasto, para que Atrás vuelva a Inicio.
+        // Arma el camino Inicio > Comprobante recibido, para que Atrás vuelva a Inicio.
         history.replaceState(estado('inicio', {}, 0), ''); pila[0] = 'inicio';
-        return ir('gasto', {}, { compartido: f });
+        return ir('asignar');
       }
     }
   }
