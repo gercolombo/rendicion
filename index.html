@@ -82,6 +82,7 @@
   .concepto { min-height: 48px; border-radius: 10px; border: 1px solid var(--borde); background: #fff; padding: 12px; font-size: 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 0; }
   .concepto span { white-space: pre-wrap; }
   .concepto .sug { color: #8A919C; font-style: italic; }
+  input.sugerido { color: #8A919C; font-style: italic; }
   .concepto .enlace { margin-left: auto; }
   .enlace { border: 0; background: none; color: var(--texto); font: inherit; font-size: 14px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--naranja); text-decoration-thickness: 2px; text-underline-offset: 3px; cursor: pointer; padding: 6px 4px; min-height: 32px; }
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #1B1F24; color: #fff; padding: 12px 16px; border-radius: 10px; font-size: 15px; max-width: 90%; z-index: 9; }
@@ -98,7 +99,7 @@
   .c-quitar { flex: 0 0 40px; height: 44px; border: 0; background: transparent; color: var(--suave); display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .c-mas { align-self: flex-start; border: 0; background: none; color: var(--texto); font: inherit; font-size: 14px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--naranja); text-decoration-thickness: 2px; text-underline-offset: 3px; min-height: 40px; padding: 0; cursor: pointer; }
   .c-adjuntos { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px; border-bottom: 1px solid #E1E4E9; }
-  .c-adjuntos .c-et { line-height: 34px; margin-top: 4px; }
+  .c-adjuntos .c-et { flex: 0 0 auto; line-height: 34px; margin-top: 4px; }
   .adj { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 8px 10px; border: 1px solid #E1E4E9; border-radius: 10px; background: #F9FAFB; font: inherit; color: inherit; text-align: left; cursor: pointer; }
   .adj svg { flex: 0 0 30px; }
   .adj-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

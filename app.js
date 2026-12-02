@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v5
+/* Rendición de gastos — prototipo v7
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -81,7 +81,9 @@ function confirmar(mensaje, { titulo = 'Advertencia', ok = 'Sí, continuar', can
     f.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="m-t" aria-describedby="m-d"><h3 id="m-t">${esc(titulo)}</h3><p id="m-d">${esc(mensaje)}</p>
       <div class="grid2">${cancelar ? `<button class="btn sec chico" data-r="0">${esc(cancelar)}</button>` : ''}<button class="btn chico" data-r="1" ${cancelar ? '' : 'style="grid-column:1 / -1"'}>${esc(ok)}</button></div></div>`;
     document.body.appendChild(f);
-    f.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => { f.remove(); res(b.dataset.r === '1'); }));
+    let si = false;
+    abrirCapa(() => { f.remove(); res(si); });
+    f.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => { si = b.dataset.r === '1'; cerrarCapa(); }));
     f.querySelector('[data-r="1"]').focus();
   });
 }
@@ -120,14 +122,53 @@ function sonCopias(d) {
   return ps.slice(1).every(p => { const sz = p.getSize(); return Math.abs(largo(p) - l0) / l0 < 0.03 && Math.abs(sz.width - s0.width) < 1 && Math.abs(sz.height - s0.height) < 1; });
 }
 
-// ---------- Estado ----------
+// ---------- Estado y navegación ----------
 let CONFIG = null;
 let vista = { nombre: 'inicio' };
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
-function ir(nombre, datos = {}) { vista = { nombre, ...datos }; window.scrollTo(0, 0); pintar(); }
+// Cada pantalla es una entrada del historial del navegador, así el botón Atrás del celular vuelve a la anterior.
+// En el historial van solo datos simples; los archivos (extra) quedan en memoria.
+const SESION = id();      // distingue entradas de esta apertura de las de una apertura anterior
+const pila = [];          // nombre de la pantalla en cada nivel, para volver varios pasos
+let capa = null;          // cierra el visor o aviso abierto
+let alVolver = null;      // cambios para la pantalla a la que se vuelve
+const estado = (n, datos, d) => ({ n, d, datos, s: SESION });
+const nivel = () => (history.state && history.state.s === SESION ? history.state.d : -1);
+function mostrar(nombre, datos = {}, extra = {}) { vista = { nombre, ...datos, ...extra }; window.scrollTo(0, 0); pintar(); }
+// Abre una pantalla encima de la actual.
+function ir(nombre, datos = {}, extra = {}) {
+  const d = nivel() + 1; history.pushState(estado(nombre, datos, d), '');
+  pila[d] = nombre; pila.length = d + 1; mostrar(nombre, datos, extra);
+}
+// Reemplaza la pantalla actual (no suma un paso para Atrás).
+function cambiar(nombre, datos = {}, extra = {}) {
+  const d = Math.max(nivel(), 0); history.replaceState(estado(nombre, datos, d), '');
+  pila[d] = nombre; pila.length = d + 1; mostrar(nombre, datos, extra);
+}
+// Vuelve a la pantalla anterior, igual que el botón Atrás.
+function volver(cambios = null) { alVolver = cambios; history.back(); }
+// Vuelve hasta la última pantalla con ese nombre (por ejemplo, Mis rendiciones).
+function volverA(nombre) {
+  const d = nivel();
+  for (let i = d - 1; i >= 0; i--) if (pila[i] === nombre) { history.go(i - d); return; }
+  cambiar(nombre);
+}
+window.addEventListener('popstate', e => {
+  if (capa) { const c = capa; capa = null; c(); return; }
+  const st = e.state;
+  if (!st || st.s !== SESION) { history.back(); return; } // entradas viejas: se saltean
+  let datos = st.datos || {};
+  if (alVolver) { datos = { ...datos, ...alVolver }; alVolver = null; history.replaceState(estado(st.n, datos, st.d), ''); }
+  pila[st.d] = st.n; pila.length = st.d + 1;
+  mostrar(st.n, datos);
+});
+// Visor y avisos: ocupan un paso del historial para que Atrás los cierre.
+function abrirCapa(cerrar) { capa = cerrar; history.pushState({ ...history.state, capa: 1 }, ''); }
+function cerrarCapa() { if (capa) history.back(); }
 
 async function pintar() {
-  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
+  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
   await f();
 }
 
@@ -147,21 +188,6 @@ async function vDatos() {
       <div class="firma" id="d-firma-prev">${c.firma ? '<img id="d-firma-img" alt="Firma">' : 'Vista previa de la firma'}</div>
       <label class="btn sec chico" style="cursor:pointer">Elegir archivo de la firma<input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" id="d-firma-arch" class="oculto"></label>
     </section>
-    ${primera ? `<section><h2>¿Ya usabas la app en otro celular?</h2>
-      <div class="nota">Si tenés una copia de seguridad, recuperala acá y no hace falta cargar nada más.</div>
-      <label class="btn sec chico" style="cursor:pointer">Recuperar copia de seguridad<input type="file" accept=".json,application/json" id="d-import" class="oculto"></label>
-    </section>` : `<section><h2>Copia de seguridad</h2>
-      <div class="nota">Tus rendiciones quedan solo en este celular. Si lo perdés o lo cambiás, se pierden.</div>
-      <ol class="pasos">
-        <li><b>Crear copia</b> guarda todo (datos, firma, rendiciones y comprobantes) en un archivo. No hace falta abrirlo.</li>
-        <li>Guardá ese archivo fuera del celular: en OneDrive o mandátelo por correo.</li>
-        <li>En un celular nuevo, instalá la app y tocá <b>Recuperar copia</b> con ese archivo.</li>
-      </ol>
-      <div class="grid2">
-        <button class="btn sec chico" id="d-export">Crear copia</button>
-        <label class="btn sec chico" style="cursor:pointer">Recuperar copia<input type="file" accept=".json,application/json" id="d-import" class="oculto"></label>
-      </div>
-    </section>`}
     <div class="err" id="d-err"></div>
     <button class="btn" id="d-guardar">Guardar</button>
   </main>`;
@@ -174,23 +200,21 @@ async function vDatos() {
     $('#d-firma-prev').innerHTML = '<img alt="Firma">'; $('#d-firma-prev img').src = URL.createObjectURL(firma);
   };
   conectar('#d-firma-arch', 'change', tomarFirma);
-  conectar('#atras', 'click', () => ir('inicio'));
-  conectar('#d-export', 'click', exportar);
-  conectar('#d-import', 'change', importar);
+  conectar('#atras', 'click', () => volver());
   conectar('#d-guardar', 'click', async () => {
-    // Saludo y correos ya no se cargan acá (van en la pantalla del correo), pero se conservan.
+    // Conserva datos de versiones anteriores (saludo, correos) aunque ya no se usen.
     const n = { ...c, nombre: $('#d-nombre').value.trim(), tarjeta: $('#d-tarjeta').value.trim(), firma };
     const faltan = [];
     if (!n.nombre) faltan.push('nombre'); if (!/^\d{4}$/.test(n.tarjeta)) faltan.push('4 números de la tarjeta');
     if (!n.firma) faltan.push('firma');
     if (faltan.length) { $('#d-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
-    await kvSet('config', n); CONFIG = n; aviso('Datos guardados'); ir('inicio');
+    await kvSet('config', n); aviso('Datos guardados'); if (primera) { CONFIG = n; cambiar('inicio'); } else { CONFIG = n; volver(); }
   });
 }
 
 // ---------- Inicio: mis rendiciones ----------
 async function vInicio() {
-  if (!CONFIG) return ir('datos');
+  if (!CONFIG) return cambiar('datos');
   const rs = (await todos('rendiciones')).sort((a, b) => (b.creada || 0) - (a.creada || 0));
   const gs = await todos('gastos');
   const bandeja = (await kvGet('bandeja')) || [];
@@ -209,22 +233,46 @@ async function vInicio() {
   document.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => ir('rendicion', { rid: b.dataset.r, pago: 'Tarjeta' })));
 }
 
-// ---------- Nueva rendición ----------
+// ---------- Nueva rendición / editar rendición ----------
+// Sugiere "Rendición <mes> <año>" con el mes anterior al vencimiento (el de los consumos del resumen).
+function nombreSugerido(vto) {
+  if (!vto) return '';
+  const [a, m] = vto.split('-').map(Number);
+  return `Rendición ${MESES[(m + 10) % 12]} ${m === 1 ? a - 1 : a}`;
+}
 async function vNueva() {
-  $('#app').innerHTML = encabezado({ titulo: 'Nueva rendición', sub: CONFIG.nombre, atras: true }) + `
+  const r = vista.nombre === 'editar' ? await uno('rendiciones', vista.rid) : null;
+  if (vista.nombre === 'editar' && !r) return volverA('inicio');
+  $('#app').innerHTML = encabezado({ titulo: r ? 'Editar rendición' : 'Nueva rendición', sub: CONFIG.nombre, atras: true }) + `
   <main>
     <div class="nota"><span class="req">*</span> Obligatorio</div>
-    <label class="campo"><span>Destino <span class="req">*</span></span><textarea id="n-dest" rows="3" placeholder="Ej.: Visitas comerciales a Alumbrera y Mansfield"></textarea></label>
-    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="n-vto" type="date"></label>
-    <button class="btn" id="n-crear" disabled>Crear rendición</button>
-    <div class="nota" id="n-falta" style="text-align:center">Completá el destino y el vencimiento para seguir.</div>
+    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="n-vto" type="date" value="${r ? esc(r.vencimiento) : ''}"></label>
+    <label class="campo"><span>Nombre de la rendición <span class="req">*</span></span><input id="n-dest" value="${r ? esc(r.destino) : ''}" placeholder="Ej.: Rendición octubre 2026"></label>
+    <div class="nota" id="n-sug">Va en "Destino" de la planilla y en el nombre de los PDF.</div>
+    <button class="btn" id="n-crear" disabled>${r ? 'Guardar cambios' : 'Crear rendición'}</button>
+    <div class="nota" id="n-falta" style="text-align:center">Completá el vencimiento y el nombre para seguir.</div>
   </main>`;
+  // Mientras el nombre sea el sugerido y no lo hayas tocado, se muestra en gris y sigue al vencimiento.
+  let sugerido = r ? null : '';
+  const pintarSug = () => {
+    const el = $('#n-dest'); const esSug = sugerido !== null && el.value === sugerido && sugerido !== '';
+    el.classList.toggle('sugerido', esSug);
+    $('#n-sug').textContent = esSug ? 'En gris, el nombre que sugiere la app según el vencimiento. Podés cambiarlo.' : 'Va en "Destino" de la planilla y en el nombre de los PDF.';
+  };
   const val = () => { const ok = $('#n-dest').value.trim() && $('#n-vto').value; $('#n-crear').disabled = !ok; $('#n-falta').classList.toggle('oculto', !!ok); };
-  conectar('#n-dest', 'input', val); conectar('#n-vto', 'input', val); conectar('#n-vto', 'change', val);
-  conectar('#atras', 'click', () => ir('inicio'));
+  const alCambiarVto = () => {
+    if (sugerido !== null && $('#n-dest').value === sugerido) { sugerido = nombreSugerido($('#n-vto').value); $('#n-dest').value = sugerido; }
+    pintarSug(); val();
+  };
+  conectar('#n-vto', 'input', alCambiarVto); conectar('#n-vto', 'change', alCambiarVto);
+  conectar('#n-dest', 'input', () => { sugerido = null; pintarSug(); val(); });
+  conectar('#atras', 'click', () => volver());
+  val();
   conectar('#n-crear', 'click', async () => {
-    const r = { id: id(), destino: $('#n-dest').value.trim(), vencimiento: $('#n-vto').value, creada: Date.now() };
-    await guardar('rendiciones', r); await kvSet('ultima', r.id); ir('rendicion', { rid: r.id, pago: 'Tarjeta' });
+    const destino = $('#n-dest').value.trim(), vencimiento = $('#n-vto').value;
+    if (r) { await guardar('rendiciones', { ...r, destino, vencimiento }); aviso('Cambios guardados'); return volver(); }
+    const nueva = { id: id(), destino, vencimiento, creada: Date.now() };
+    await guardar('rendiciones', nueva); await kvSet('ultima', nueva.id); cambiar('rendicion', { rid: nueva.id, pago: 'Tarjeta' });
   });
 }
 
@@ -234,7 +282,7 @@ function ordenar(lista) {
 }
 async function vRendicion() {
   const r = await uno('rendiciones', vista.rid);
-  if (!r) return ir('inicio');
+  if (!r) return volverA('inicio');
   await kvSet('ultima', r.id);
   const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
   const t = ordenar(gs.filter(g => g.pago === 'Tarjeta')), e = ordenar(gs.filter(g => g.pago === 'Efectivo'));
@@ -255,21 +303,23 @@ async function vRendicion() {
     </section>
     <button class="btn" id="r-agregar">+ Agregar gasto</button>
     <button class="btn sec" id="r-cerrar" ${gs.length ? '' : 'disabled'}>Cerrar rendición</button>
+    <button class="btn sec chico" id="r-editar">Editar nombre o vencimiento</button>
     <button class="btn peligro chico" id="r-borrar">Borrar esta rendición</button>
   </main>`;
-  conectar('#atras', 'click', () => ir('inicio'));
-  document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => ir('rendicion', { rid: r.id, pago: b.dataset.p })));
+  conectar('#atras', 'click', () => volver());
+  conectar('#r-editar', 'click', () => ir('editar', { rid: r.id }));
+  document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => cambiar('rendicion', { rid: r.id, pago: b.dataset.p })));
   document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => ir('gasto', { rid: r.id, gid: b.dataset.g })));
   conectar('#r-agregar', 'click', () => ir('gasto', { rid: r.id, pagoInicial: pago }));
   conectar('#r-bandeja', 'click', async () => {
     const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b);
-    ir('gasto', { rid: r.id, compartido: f });
+    ir('gasto', { rid: r.id }, { compartido: f });
   });
   conectar('#r-cerrar', 'click', () => ir('cerrar', { rid: r.id }));
   conectar('#r-borrar', 'click', async () => {
     if (!await confirmar('¿Borrar esta rendición y todos sus gastos? No se puede deshacer.', { ok: 'Borrar' })) return;
     for (const g of gs) await borrar('gastos', g.id);
-    await borrar('rendiciones', r.id); aviso('Rendición borrada'); ir('inicio');
+    await borrar('rendiciones', r.id); aviso('Rendición borrada'); volver();
   });
 }
 
@@ -347,8 +397,8 @@ async function vGasto() {
     document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); st.noches = +b.dataset.no; pintarForm(); }));
     conectar('#g-imp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
     conectar('#g-imp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
-    conectar('#atras', 'click', () => ir('rendicion', { rid: vista.rid, pago: st.pago }));
-    conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); ir('rendicion', { rid: vista.rid, pago: st.pago }); });
+    conectar('#atras', 'click', () => volver());
+    conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); volver({ pago: st.pago }); });
     conectar('#g-guardar', 'click', async () => {
       leer();
       const faltan = [];
@@ -358,7 +408,7 @@ async function vGasto() {
       if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
       if (faltan.length) { $('#g-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
       const final = { id: st.id, rendicion: st.rendicion, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto()).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado };
-      await guardar('gastos', final); aviso('Gasto guardado'); ir('rendicion', { rid: vista.rid, pago: st.pago });
+      await guardar('gastos', final); aviso('Gasto guardado'); volver({ pago: st.pago });
     });
   };
   pintarForm();
@@ -382,7 +432,7 @@ async function vCerrar() {
     <button class="btn" id="c-generar">Preparar el correo</button>
     <div class="nota" style="text-align:center">Arma los PDF de la planilla y de los comprobantes y te lleva al correo.</div>
   </main>`;
-  conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
+  conectar('#atras', 'click', () => volver());
   conectar('#c-generar', 'click', async () => {
     const vto = $('#c-vto').value;
     if (!vto) { $('#c-err').textContent = 'Completá el vencimiento de la tarjeta.'; return; }
@@ -396,7 +446,7 @@ async function vCerrar() {
         const conArchivo = lista.some(g => g.archivo);
         if (conArchivo) archivos.push({ etiqueta: `Comprobantes ${pago === 'TARJETA' ? 'tarjeta' : 'efectivo'}`, nombre: `${pago} - Comprobantes - ${limpiarNombre(r.destino)}.pdf`, blob: await pdfComprobantes(lista) });
       }
-      ir('listo', { rid: r.id, archivos, totT: sum(t), totE: sum(e) });
+      ir('listo', { rid: r.id }, { archivos, totT: sum(t), totE: sum(e) });
     } catch (err) {
       console.error(err); $('#c-err').textContent = 'No se pudieron armar los PDF: ' + err.message; b.disabled = false; b.textContent = 'Preparar el correo';
     }
@@ -408,10 +458,10 @@ const limpiarNombre = s => s.replace(/[\\/:*?"<>|\n\r]+/g, ' ').replace(/\s+/g, 
 const ICONO_PDF = '<svg width="30" height="36" viewBox="0 0 30 36" aria-hidden="true"><path d="M3 1h17l8 8v24a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2z" fill="#fff" stroke="#9AA1AC" stroke-width="1.5"/><path d="M20 1v6a2 2 0 0 0 2 2h6" fill="none" stroke="#9AA1AC" stroke-width="1.5"/><rect x="0" y="18" width="23" height="11" rx="2" fill="#DF5929"/><text x="11.5" y="26.3" text-anchor="middle" font-family="system-ui,sans-serif" font-size="8" font-weight="700" fill="#fff">PDF</text></svg>';
 const ICONO_CERRAR = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const peso = b => b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : (b / 1048576).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' MB';
-const correoValido = m => /^\S+@\S+\.\S+$/.test(m);
 
 async function vListo() {
   const r = await uno('rendiciones', vista.rid);
+  if (!r || !vista.archivos) return volver(); // los PDF viven en memoria: si no están, se vuelven a armar
   const a = vista.archivos;
   // Lo que se edita queda en la vista, para no perderlo si la pantalla se vuelve a pintar.
   if (vista.texto == null) {
@@ -419,9 +469,7 @@ async function vListo() {
       ? `Envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
       : `Envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}`;
   }
-  if (vista.asunto == null) vista.asunto = `Rendición de gastos - ${r.destino}`;
-  if (!vista.para) { vista.para = (CONFIG.correos || (CONFIG.correo ? [CONFIG.correo] : [])).slice(); if (!vista.para.length) vista.para.push(''); }
-  const para = vista.para;
+  if (vista.asunto == null) vista.asunto = /^rendici[oó]n/i.test(r.destino) ? r.destino : `Rendición de gastos - ${r.destino}`;
   const adjuntos = a.map(f => new File([f.blob], f.nombre, { type: 'application/pdf' }));
   let compartir = false;
   try { compartir = !!(navigator.canShare && navigator.canShare({ files: adjuntos })); } catch (e) { compartir = false; }
@@ -429,73 +477,59 @@ async function vListo() {
   <main>
     <section><h2>Revisá y mandá el correo</h2>
       <div class="compose">
-        <div class="c-fila"><span class="c-et">Para</span><div class="c-val"><div id="l-mails" class="c-mails"></div><button class="c-mas" id="l-mas-mail">+ Agregar otro correo</button></div></div>
         <div class="c-adjuntos"><span class="c-et">Adjuntos (${a.length})</span>
           ${a.map((f, i) => `<button class="adj" data-ver="${i}">${ICONO_PDF}<span class="adj-txt"><b>${esc(f.nombre)}</b><span>${peso(f.blob.size)} · Tocá para ver</span></span></button>`).join('')}
         </div>
         <div class="c-fila"><span class="c-et">Asunto</span><input id="l-asunto" class="c-in" value="${esc(vista.asunto)}" aria-label="Asunto"></div>
         <textarea id="l-texto" class="c-texto" aria-label="Texto del correo">${esc(vista.texto)}</textarea>
       </div>
-      <div class="nota">Podés cambiar cualquier parte del texto. Los correos de "Para" quedan guardados para la próxima rendición.</div>
+      <div class="nota">Podés cambiar el asunto y cualquier parte del texto.</div>
       <div class="err" id="l-err"></div>
       <button class="btn" id="l-enviar">Enviar</button>
       <div class="nota">${compartir
-        ? 'Se abre el menú Compartir del celular: elegí Outlook. Los PDF van adjuntos. Los correos de "Para" quedan copiados: en Outlook, mantené apretado el campo Para y tocá Pegar.'
-        : 'Este celular no permite compartir archivos desde la app: los PDF se guardan en Descargas y se abre el correo armado. Adjuntalos a mano.'}</div>
+        ? 'Se abre el menú Compartir del celular: elegí Outlook. El asunto, el texto y los PDF ya van en el correo; los destinatarios los elegís en Outlook.'
+        : 'Este celular no permite compartir archivos desde la app: los PDF se guardan en Descargas y se abre el correo armado. Elegí los destinatarios y adjuntá los PDF a mano.'}</div>
     </section>
     <section><h2>Después de enviar</h2>
       <button class="btn sec chico" id="l-enviada">Marcar como enviada y borrar las fotos</button>
       <div class="nota">Borra las fotos y PDF de los comprobantes de esta rendición. Quedan los datos de cada gasto.</div>
     </section>
   </main>`;
-  conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
+  conectar('#atras', 'click', () => volver());
   document.querySelectorAll('[data-ver]').forEach(b => b.addEventListener('click', () => verPdf(a[+b.dataset.ver])));
-  const validos = () => para.map(m => m.trim()).filter(Boolean);
-  const pintarMails = () => {
-    $('#l-mails').innerHTML = para.map((m, i) => `<div class="c-mail"><input type="email" inputmode="email" class="c-in" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}">${para.length > 1 ? `<button class="c-quitar" data-quitar="${i}" aria-label="Quitar correo ${i + 1}">${ICONO_CERRAR}</button>` : ''}</div>`).join('');
-    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { para[+el.dataset.mail] = el.value.trim(); }));
-    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { para.splice(+b.dataset.quitar, 1); pintarMails(); }));
-  };
-  pintarMails();
-  conectar('#l-mas-mail', 'click', () => { para.push(''); pintarMails(); const l = document.querySelectorAll('[data-mail]'); l[l.length - 1].focus(); });
   conectar('#l-asunto', 'input', e => { vista.asunto = e.target.value; });
   conectar('#l-texto', 'input', e => { vista.texto = e.target.value; });
   conectar('#l-enviar', 'click', async () => {
-    const lista = validos();
-    if (!lista.length || !lista.every(correoValido)) { $('#l-err').textContent = 'Revisá los correos de "Para": falta alguno o no es válido.'; return; }
     $('#l-err').textContent = '';
-    CONFIG = { ...CONFIG, correos: lista }; kvSet('config', CONFIG);
     if (compartir) {
-      // Todo se llama en el mismo toque: los celulares solo permiten compartir como respuesta directa al usuario.
-      try { if (navigator.clipboard) navigator.clipboard.writeText(lista.join('; ')).catch(() => { }); } catch (e) { }
+      // Los celulares solo permiten compartir como respuesta directa al toque.
       try { await navigator.share({ files: adjuntos, title: vista.asunto, text: vista.texto }); }
       catch (err) { if (err.name !== 'AbortError') $('#l-err').textContent = 'No se pudo compartir: ' + err.message; }
     } else {
       a.forEach(descargar);
-      location.href = `mailto:${lista.join(',')}?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`;
+      location.href = `mailto:?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`;
     }
   });
   conectar('#l-enviada', 'click', async () => {
     if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
     const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
     for (const g of gs) { if (g.archivo) { g.archivo = null; g.archivoBorrado = true; await guardar('gastos', g); } }
-    r.enviada = true; await guardar('rendiciones', r); aviso('Rendición marcada como enviada'); ir('inicio');
+    r.enviada = true; await guardar('rendiciones', r); aviso('Rendición marcada como enviada'); volverA('inicio');
   });
 }
 
 // Visor de PDF dentro de la app (pdf.js). Dibuja cada página cuando se acerca a la pantalla.
 async function verPdf(f) {
-  const capa = document.createElement('div'); capa.className = 'visor';
-  capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', f.nombre);
-  capa.innerHTML = `<div class="visor-barra"><button class="visor-cerrar" aria-label="Cerrar">${ICONO_CERRAR}</button><b>${esc(f.nombre)}</b></div><div class="visor-pags"><div class="visor-msg">Abriendo…</div></div>`;
-  document.body.appendChild(capa); document.body.style.overflow = 'hidden';
+  const hoja = document.createElement('div'); hoja.className = 'visor';
+  hoja.setAttribute('role', 'dialog'); hoja.setAttribute('aria-modal', 'true'); hoja.setAttribute('aria-label', f.nombre);
+  hoja.innerHTML = `<div class="visor-barra"><button class="visor-cerrar" aria-label="Cerrar">${ICONO_CERRAR}</button><b>${esc(f.nombre)}</b></div><div class="visor-pags"><div class="visor-msg">Abriendo…</div></div>`;
+  document.body.appendChild(hoja); document.body.style.overflow = 'hidden';
   let abierto = true, obs = null;
-  const cerrar = () => { if (!abierto) return; abierto = false; if (obs) obs.disconnect(); capa.remove(); document.body.style.overflow = ''; window.removeEventListener('popstate', cerrar); };
-  // El botón "atrás" del celular cierra el visor en vez de salir de la app.
-  history.pushState({ visor: 1 }, ''); window.addEventListener('popstate', cerrar);
-  capa.querySelector('.visor-cerrar').addEventListener('click', () => history.back());
-  capa.querySelector('.visor-cerrar').focus();
-  const cont = capa.querySelector('.visor-pags');
+  // El botón Atrás del celular cierra el visor en vez de cambiar de pantalla.
+  abrirCapa(() => { abierto = false; if (obs) obs.disconnect(); hoja.remove(); document.body.style.overflow = ''; });
+  hoja.querySelector('.visor-cerrar').addEventListener('click', () => cerrarCapa());
+  hoja.querySelector('.visor-cerrar').focus();
+  const cont = hoja.querySelector('.visor-pags');
   try {
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), isEvalSupported: false }).promise;
@@ -665,34 +699,6 @@ async function pdfAImagenes(bytes, todas) {
   return salida;
 }
 
-// ---------- Respaldo ----------
-const aBase64 = blob => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-const deBase64 = async url => (await fetch(url)).blob();
-async function exportar() {
-  const gs = await todos('gastos');
-  const copia = {
-    app: 'rendicion', version: 1, fecha: new Date().toISOString(),
-    config: CONFIG ? { ...CONFIG, firma: CONFIG.firma ? await aBase64(CONFIG.firma) : null } : null,
-    rendiciones: await todos('rendiciones'),
-    gastos: await Promise.all(gs.map(async g => ({ ...g, archivo: g.archivo ? { ...g.archivo, blob: await aBase64(g.archivo.blob) } : null })))
-  };
-  descargar({ nombre: `Rendicion - copia de seguridad - ${hoy()}.json`, blob: new Blob([JSON.stringify(copia)], { type: 'application/json' }) });
-  await kvSet('ultimoRespaldo', Date.now());
-  await avisoModal('Se creó el archivo "Rendicion - copia de seguridad". No hace falta abrirlo: guardalo en OneDrive o mandátelo por correo. Solo lo vas a usar si cambiás o perdés el celular.', 'Copia creada');
-}
-async function importar(e) {
-  const f = e.target.files[0]; if (!f) return;
-  try {
-    const c = JSON.parse(await f.text());
-    if (c.app !== 'rendicion') throw new Error('el archivo no es una copia de seguridad de esta app.');
-    if (!await confirmar('Se van a agregar a este celular las rendiciones de la copia. Tus datos (nombre, tarjeta y firma) se reemplazan por los de la copia.', { ok: 'Recuperar' })) return;
-    if (c.config) { c.config.firma = c.config.firma ? await deBase64(c.config.firma) : null; await kvSet('config', c.config); CONFIG = c.config; }
-    for (const r of c.rendiciones || []) await guardar('rendiciones', r);
-    for (const g of c.gastos || []) { if (g.archivo) g.archivo.blob = await deBase64(g.archivo.blob); await guardar('gastos', g); }
-    aviso('Copia recuperada'); ir('inicio');
-  } catch (err) { await avisoModal('No se pudo recuperar la copia: ' + err.message); }
-}
-
 // ---------- Arranque ----------
 (async function iniciar() {
   DB = await abrirDB();
@@ -710,12 +716,14 @@ async function importar(e) {
     const ultima = await kvGet('ultima');
     if (ultima && CONFIG && await uno('rendiciones', ultima)) {
       const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b);
-      if (f) return ir('gasto', { rid: ultima, compartido: f });
+      if (f) {
+        // Arma el camino Inicio > Rendición > Gasto, para que Atrás vuelva paso a paso.
+        history.replaceState(estado('inicio', {}, 0), ''); history.pushState(estado('rendicion', { rid: ultima, pago: 'Tarjeta' }, 1), '');
+        pila[0] = 'inicio'; pila[1] = 'rendicion';
+        return ir('gasto', { rid: ultima }, { compartido: f });
+      }
     }
   }
-  // Recordatorio de respaldo si hay gastos y pasaron más de 14 días.
-  const ult = await kvGet('ultimoRespaldo'); const hay = (await todos('gastos')).length;
-  if (hay && (!ult || Date.now() - ult > 14 * 864e5)) setTimeout(() => aviso('Hace tiempo que no creás una copia de seguridad (en Mis datos).'), 800);
   $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
-  setTimeout(() => ir(CONFIG ? 'inicio' : 'datos'), 3000);
+  setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 2500);
 })();
