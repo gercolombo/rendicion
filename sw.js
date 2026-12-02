@@ -1,5 +1,5 @@
 // Service worker: guarda la app para usarla sin señal y recibe archivos compartidos (Android).
-const VERSION = 'rendicion-v4';
+const VERSION = 'rendicion-v5';
 const ARCHIVOS = [
   './', './index.html', './app.js', './manifest.webmanifest',
   './pdf-lib.min.js', './pdfjs.min.js', './pdfjs.worker.min.js',

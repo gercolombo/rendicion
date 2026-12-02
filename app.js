@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v4
+/* Rendición de gastos — prototipo v5
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -66,9 +66,12 @@ function aviso(msg) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; t.setAttribute('role', 'status');
   document.body.appendChild(t); setTimeout(() => t.remove(), 3200);
 }
-function encabezado({ titulo, sub = '', atras = null, ajustes = false }) {
+function encabezado({ titulo, sub = '', atras = null, ajustes = false, usuario = '' }) {
+  const botonAjustes = usuario
+    ? `<button class="usuario" id="ajustes" aria-label="Mis datos de ${esc(usuario)}">${ICONO_AJUSTES}<span>${esc(usuario)}</span></button>`
+    : `<button class="icono" id="ajustes" aria-label="Mis datos">${ICONO_AJUSTES}</button>`;
   return `<header class="top"><div class="fila">
-    ${atras ? `<button class="icono" id="atras" aria-label="Volver">${ICONO_ATRAS}</button>` : (ajustes ? `<button class="icono" id="ajustes" aria-label="Mis datos">${ICONO_AJUSTES}</button>` : '<span></span>')}
+    ${atras ? `<button class="icono" id="atras" aria-label="Volver">${ICONO_ATRAS}</button>` : (ajustes ? botonAjustes : '<span></span>')}
     <div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"></div></div>
     <h1>${esc(titulo)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</header>`;
 }
@@ -191,7 +194,7 @@ async function vInicio() {
   const rs = (await todos('rendiciones')).sort((a, b) => (b.creada || 0) - (a.creada || 0));
   const gs = await todos('gastos');
   const bandeja = (await kvGet('bandeja')) || [];
-  $('#app').innerHTML = encabezado({ titulo: 'Mis rendiciones', sub: CONFIG.nombre, ajustes: true }) + `
+  $('#app').innerHTML = encabezado({ titulo: 'Mis rendiciones', ajustes: true, usuario: CONFIG.nombre }) + `
   <main>
     ${bandeja.length ? `<div class="aviso">Recibiste ${bandeja.length} archivo(s) compartido(s). Abrí una rendición para cargarlos como gasto.</div>` : ''}
     <a class="btn" href="#" id="i-nueva">+ Nueva rendición</a>
@@ -319,7 +322,7 @@ async function vGasto() {
              <button class="enlace" id="g-editar">Editar</button></div>
              ${partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
         <label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
-        <label class="campo"><span>Fecha <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
+        <label class="campo"><span>Fecha de pago <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Forma de pago</span>
           <div class="segm"><button data-pago="Tarjeta" class="${st.pago === 'Tarjeta' ? 'si' : ''}">Tarjeta</button><button data-pago="Efectivo" class="${st.pago === 'Efectivo' ? 'si' : ''}">Efectivo</button></div></div>
         <label class="campo">Nota (opcional)<input id="g-nota" value="${esc(st.nota)}" placeholder="Ej.: recargo tarjeta 10%"></label>
@@ -351,7 +354,7 @@ async function vGasto() {
       const faltan = [];
       if (!st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto');
       if (!st.importe || st.importe <= 0) faltan.push('importe');
-      if (!st.fecha) faltan.push('fecha');
+      if (!st.fecha) faltan.push('fecha de pago');
       if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
       if (faltan.length) { $('#g-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
       const final = { id: st.id, rendicion: st.rendicion, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto()).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado };
@@ -369,21 +372,22 @@ async function vCerrar() {
   const sum = l => l.reduce((a, x) => a + x.importe, 0);
   $('#app').innerHTML = encabezado({ titulo: 'Cerrar rendición', sub: r.destino, atras: true }) + `
   <main>
-    <div class="aviso">En esta versión los importes son los que cargaste. La comparación automática con el resumen de la tarjeta llega en la próxima versión: antes de generar, revisá que coincidan con el resumen.</div>
+    <div class="aviso">En esta versión los importes son los que cargaste. La comparación automática con el resumen de la tarjeta llega en la próxima versión: antes de seguir, revisá que coincidan con el resumen.</div>
     <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="c-vto" type="date" value="${r.vencimiento || ''}"></label>
     <div class="grid2">
       <div class="tarjeta"><div class="nota" style="font-weight:600">Tarjeta · ${t.length} gastos</div>${montoGrande(sum(t))}</div>
       <div class="tarjeta"><div class="nota" style="font-weight:600">Efectivo · ${e.length} gastos</div>${montoGrande(sum(e))}</div>
     </div>
     <div class="err" id="c-err"></div>
-    <button class="btn" id="c-generar">Generar PDF</button>
+    <button class="btn" id="c-generar">Preparar el correo</button>
+    <div class="nota" style="text-align:center">Arma los PDF de la planilla y de los comprobantes y te lleva al correo.</div>
   </main>`;
   conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
   conectar('#c-generar', 'click', async () => {
     const vto = $('#c-vto').value;
     if (!vto) { $('#c-err').textContent = 'Completá el vencimiento de la tarjeta.'; return; }
     r.vencimiento = vto; await guardar('rendiciones', r);
-    const b = $('#c-generar'); b.disabled = true; b.textContent = 'Generando…';
+    const b = $('#c-generar'); b.disabled = true; b.textContent = 'Armando los PDF…';
     try {
       const archivos = [];
       for (const [pago, lista] of [['TARJETA', t], ['EFECTIVO', e]]) {
@@ -394,68 +398,82 @@ async function vCerrar() {
       }
       ir('listo', { rid: r.id, archivos, totT: sum(t), totE: sum(e) });
     } catch (err) {
-      console.error(err); $('#c-err').textContent = 'No se pudo generar el PDF: ' + err.message; b.disabled = false; b.textContent = 'Generar PDF';
+      console.error(err); $('#c-err').textContent = 'No se pudieron armar los PDF: ' + err.message; b.disabled = false; b.textContent = 'Preparar el correo';
     }
   });
 }
 const limpiarNombre = s => s.replace(/[\\/:*?"<>|\n\r]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+// Íconos de la pantalla de envío.
+const ICONO_PDF = '<svg width="30" height="36" viewBox="0 0 30 36" aria-hidden="true"><path d="M3 1h17l8 8v24a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2z" fill="#fff" stroke="#9AA1AC" stroke-width="1.5"/><path d="M20 1v6a2 2 0 0 0 2 2h6" fill="none" stroke="#9AA1AC" stroke-width="1.5"/><rect x="0" y="18" width="23" height="11" rx="2" fill="#DF5929"/><text x="11.5" y="26.3" text-anchor="middle" font-family="system-ui,sans-serif" font-size="8" font-weight="700" fill="#fff">PDF</text></svg>';
+const ICONO_CERRAR = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const peso = b => b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : (b / 1048576).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' MB';
+const correoValido = m => /^\S+@\S+\.\S+$/.test(m);
 
 async function vListo() {
   const r = await uno('rendiciones', vista.rid);
   const a = vista.archivos;
   // Lo que se edita queda en la vista, para no perderlo si la pantalla se vuelve a pintar.
   if (vista.texto == null) {
-    const saludo = CONFIG.saludo || 'Hola';
-    vista.texto = (vista.totT
-      ? `${saludo}, envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
-      : `${saludo}, envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}`;
+    vista.texto = 'Estimados,\n\n' + (vista.totT
+      ? `Envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
+      : `Envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}`;
   }
   if (vista.asunto == null) vista.asunto = `Rendición de gastos - ${r.destino}`;
   if (!vista.para) { vista.para = (CONFIG.correos || (CONFIG.correo ? [CONFIG.correo] : [])).slice(); if (!vista.para.length) vista.para.push(''); }
   const para = vista.para;
-  $('#app').innerHTML = encabezado({ titulo: 'PDF listos', sub: r.destino, atras: true }) + `
+  const adjuntos = a.map(f => new File([f.blob], f.nombre, { type: 'application/pdf' }));
+  let compartir = false;
+  try { compartir = !!(navigator.canShare && navigator.canShare({ files: adjuntos })); } catch (e) { compartir = false; }
+  $('#app').innerHTML = encabezado({ titulo: 'Enviar rendición', sub: r.destino, atras: true }) + `
   <main>
-    <section><h2>1 · Guardá los PDF en el celular</h2>
-      ${a.map((f, i) => `<button class="btn sec chico" data-dl="${i}">Guardar PDF: ${esc(f.etiqueta)}</button>`).join('')}
-      <div class="nota">En iPhone, al abrir cada PDF tocá Compartir y "Guardar en Archivos".</div>
-    </section>
-    <section><h2>2 · Revisá y mandá el correo</h2>
-      <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Para <span class="req">*</span></span>
-        <div id="l-mails" style="display:flex;flex-direction:column;gap:8px"></div>
-        <button class="btn sec chico" id="l-mas-mail">+ Agregar otro correo</button></div>
-      <label class="campo">Asunto<input id="l-asunto" value="${esc(vista.asunto)}"></label>
-      <label class="campo">Texto del correo<textarea id="l-texto" class="correo">${esc(vista.texto)}</textarea></label>
-      <div class="nota">Podés cambiar cualquier parte del texto. Los correos y el saludo quedan guardados para la próxima rendición.</div>
+    <section><h2>Revisá y mandá el correo</h2>
+      <div class="compose">
+        <div class="c-fila"><span class="c-et">Para</span><div class="c-val"><div id="l-mails" class="c-mails"></div><button class="c-mas" id="l-mas-mail">+ Agregar otro correo</button></div></div>
+        <div class="c-adjuntos"><span class="c-et">Adjuntos (${a.length})</span>
+          ${a.map((f, i) => `<button class="adj" data-ver="${i}">${ICONO_PDF}<span class="adj-txt"><b>${esc(f.nombre)}</b><span>${peso(f.blob.size)} · Tocá para ver</span></span></button>`).join('')}
+        </div>
+        <div class="c-fila"><span class="c-et">Asunto</span><input id="l-asunto" class="c-in" value="${esc(vista.asunto)}" aria-label="Asunto"></div>
+        <textarea id="l-texto" class="c-texto" aria-label="Texto del correo">${esc(vista.texto)}</textarea>
+      </div>
+      <div class="nota">Podés cambiar cualquier parte del texto. Los correos de "Para" quedan guardados para la próxima rendición.</div>
       <div class="err" id="l-err"></div>
-      <a class="btn" id="l-abrir" href="#">Abrir el correo</a>
-      <div class="nota">Si el celular pregunta con qué app abrirlo, elegí Outlook. Después adjuntá los PDF que guardaste en el paso 1.</div>
+      <button class="btn" id="l-enviar">Enviar</button>
+      <div class="nota">${compartir
+        ? 'Se abre el menú Compartir del celular: elegí Outlook. Los PDF van adjuntos. Los correos de "Para" quedan copiados: en Outlook, mantené apretado el campo Para y tocá Pegar.'
+        : 'Este celular no permite compartir archivos desde la app: los PDF se guardan en Descargas y se abre el correo armado. Adjuntalos a mano.'}</div>
     </section>
-    <section><h2>3 · Al terminar</h2>
+    <section><h2>Después de enviar</h2>
       <button class="btn sec chico" id="l-enviada">Marcar como enviada y borrar las fotos</button>
       <div class="nota">Borra las fotos y PDF de los comprobantes de esta rendición. Quedan los datos de cada gasto.</div>
     </section>
   </main>`;
   conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
-  document.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', () => descargar(a[+b.dataset.dl])));
+  document.querySelectorAll('[data-ver]').forEach(b => b.addEventListener('click', () => verPdf(a[+b.dataset.ver])));
   const validos = () => para.map(m => m.trim()).filter(Boolean);
-  const armarEnlace = () => { $('#l-abrir').href = `mailto:${validos().join(',')}?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`; };
   const pintarMails = () => {
-    $('#l-mails').innerHTML = para.map((m, i) => `<div style="display:flex;gap:8px"><input type="email" inputmode="email" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}" style="flex:1 1 auto;min-width:0">${para.length > 1 ? `<button class="op" data-quitar="${i}" aria-label="Quitar correo ${i + 1}" style="flex:0 0 48px">✕</button>` : ''}</div>`).join('');
-    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { para[+el.dataset.mail] = el.value.trim(); armarEnlace(); }));
-    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { para.splice(+b.dataset.quitar, 1); pintarMails(); armarEnlace(); }));
+    $('#l-mails').innerHTML = para.map((m, i) => `<div class="c-mail"><input type="email" inputmode="email" class="c-in" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}">${para.length > 1 ? `<button class="c-quitar" data-quitar="${i}" aria-label="Quitar correo ${i + 1}">${ICONO_CERRAR}</button>` : ''}</div>`).join('');
+    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { para[+el.dataset.mail] = el.value.trim(); }));
+    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { para.splice(+b.dataset.quitar, 1); pintarMails(); }));
   };
-  pintarMails(); armarEnlace();
+  pintarMails();
   conectar('#l-mas-mail', 'click', () => { para.push(''); pintarMails(); const l = document.querySelectorAll('[data-mail]'); l[l.length - 1].focus(); });
-  conectar('#l-asunto', 'input', e => { vista.asunto = e.target.value; armarEnlace(); });
-  conectar('#l-texto', 'input', e => { vista.texto = e.target.value; armarEnlace(); });
-  conectar('#l-abrir', 'click', e => {
+  conectar('#l-asunto', 'input', e => { vista.asunto = e.target.value; });
+  conectar('#l-texto', 'input', e => { vista.texto = e.target.value; });
+  conectar('#l-enviar', 'click', async () => {
     const lista = validos();
-    if (!lista.length || !lista.every(m => /^\S+@\S+\.\S+$/.test(m))) { e.preventDefault(); $('#l-err').textContent = 'Revisá los correos de "Para": falta alguno o no es válido.'; return; }
+    if (!lista.length || !lista.every(correoValido)) { $('#l-err').textContent = 'Revisá los correos de "Para": falta alguno o no es válido.'; return; }
     $('#l-err').textContent = '';
-    // Recuerda los destinatarios y el saludo (lo que va antes de la primera coma) para la próxima vez.
-    const s = vista.texto.match(/^([^,\n]{1,60}),/);
-    CONFIG = { ...CONFIG, correos: lista, saludo: s ? s[1].trim() : CONFIG.saludo };
-    kvSet('config', CONFIG);
+    CONFIG = { ...CONFIG, correos: lista }; kvSet('config', CONFIG);
+    if (compartir) {
+      // Todo se llama en el mismo toque: los celulares solo permiten compartir como respuesta directa al usuario.
+      try { if (navigator.clipboard) navigator.clipboard.writeText(lista.join('; ')).catch(() => { }); } catch (e) { }
+      try { await navigator.share({ files: adjuntos, title: vista.asunto, text: vista.texto }); }
+      catch (err) { if (err.name !== 'AbortError') $('#l-err').textContent = 'No se pudo compartir: ' + err.message; }
+    } else {
+      a.forEach(descargar);
+      location.href = `mailto:${lista.join(',')}?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`;
+    }
   });
   conectar('#l-enviada', 'click', async () => {
     if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
@@ -463,6 +481,43 @@ async function vListo() {
     for (const g of gs) { if (g.archivo) { g.archivo = null; g.archivoBorrado = true; await guardar('gastos', g); } }
     r.enviada = true; await guardar('rendiciones', r); aviso('Rendición marcada como enviada'); ir('inicio');
   });
+}
+
+// Visor de PDF dentro de la app (pdf.js). Dibuja cada página cuando se acerca a la pantalla.
+async function verPdf(f) {
+  const capa = document.createElement('div'); capa.className = 'visor';
+  capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', f.nombre);
+  capa.innerHTML = `<div class="visor-barra"><button class="visor-cerrar" aria-label="Cerrar">${ICONO_CERRAR}</button><b>${esc(f.nombre)}</b></div><div class="visor-pags"><div class="visor-msg">Abriendo…</div></div>`;
+  document.body.appendChild(capa); document.body.style.overflow = 'hidden';
+  let abierto = true, obs = null;
+  const cerrar = () => { if (!abierto) return; abierto = false; if (obs) obs.disconnect(); capa.remove(); document.body.style.overflow = ''; window.removeEventListener('popstate', cerrar); };
+  // El botón "atrás" del celular cierra el visor en vez de salir de la app.
+  history.pushState({ visor: 1 }, ''); window.addEventListener('popstate', cerrar);
+  capa.querySelector('.visor-cerrar').addEventListener('click', () => history.back());
+  capa.querySelector('.visor-cerrar').focus();
+  const cont = capa.querySelector('.visor-pags');
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), isEvalSupported: false }).promise;
+    if (!abierto) return;
+    cont.innerHTML = '';
+    const ancho = Math.min(cont.clientWidth - 24, 900), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dibujar = async hoja => {
+      const pag = await pdf.getPage(+hoja.dataset.p);
+      const vp = pag.getViewport({ scale: ancho / pag.getViewport({ scale: 1 }).width * dpr });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      await pag.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      hoja.appendChild(c);
+    };
+    obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { obs.unobserve(e.target); dibujar(e.target); } }), { root: cont, rootMargin: '800px 0px' });
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const v = (await pdf.getPage(i)).getViewport({ scale: 1 });
+      const hoja = document.createElement('div'); hoja.className = 'visor-hoja'; hoja.dataset.p = i;
+      hoja.style.width = ancho + 'px'; hoja.style.aspectRatio = `${v.width} / ${v.height}`;
+      cont.appendChild(hoja); obs.observe(hoja);
+    }
+    const pie = document.createElement('div'); pie.className = 'visor-msg'; pie.textContent = pdf.numPages === 1 ? '1 página' : `${pdf.numPages} páginas`; cont.appendChild(pie);
+  } catch (err) { cont.innerHTML = `<div class="visor-msg">No se pudo abrir el PDF: ${esc(err.message)}</div>`; }
 }
 function descargar(f) {
   const url = URL.createObjectURL(f.blob);
@@ -662,5 +717,5 @@ async function importar(e) {
   const ult = await kvGet('ultimoRespaldo'); const hay = (await todos('gastos')).length;
   if (hay && (!ult || Date.now() - ult > 14 * 864e5)) setTimeout(() => aviso('Hace tiempo que no creás una copia de seguridad (en Mis datos).'), 800);
   $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
-  setTimeout(() => ir(CONFIG ? 'inicio' : 'datos'), 2000);
+  setTimeout(() => ir(CONFIG ? 'inicio' : 'datos'), 3000);
 })();
