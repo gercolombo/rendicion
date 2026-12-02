@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v1
+/* Rendición de gastos — prototipo v4
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -69,7 +69,7 @@ function aviso(msg) {
 function encabezado({ titulo, sub = '', atras = null, ajustes = false }) {
   return `<header class="top"><div class="fila">
     ${atras ? `<button class="icono" id="atras" aria-label="Volver">${ICONO_ATRAS}</button>` : (ajustes ? `<button class="icono" id="ajustes" aria-label="Mis datos">${ICONO_AJUSTES}</button>` : '<span></span>')}
-    <div class="logo"><img src="logo.jpg" alt="ACSA Mining"></div></div>
+    <div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"></div></div>
     <h1>${esc(titulo)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</header>`;
 }
 function confirmar(mensaje, { titulo = 'Advertencia', ok = 'Sí, continuar', cancelar = 'Cancelar' } = {}) {
@@ -139,37 +139,31 @@ async function vDatos() {
       <label class="campo"><span>Nombre y apellido <span class="req">*</span></span><input id="d-nombre" value="${esc(c.nombre || '')}" autocomplete="name"></label>
       <label class="campo"><span>Últimos 4 números de tu tarjeta <span class="req">*</span></span><input id="d-tarjeta" inputmode="numeric" maxlength="4" value="${esc(c.tarjeta || '')}" style="width:120px;letter-spacing:.15em"></label>
     </section>
-    <section><h2>Envío de la rendición</h2>
-      <label class="campo"><span>Saludo del correo <span class="req">*</span></span><input id="d-saludo" value="${esc(c.saludo || (c.destinatario ? 'Hola ' + c.destinatario : 'Hola Marcelo'))}"></label>
-      <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Correos de quienes reciben <span class="req">*</span></span>
-        <div id="d-mails" style="display:flex;flex-direction:column;gap:8px"></div>
-        <button class="btn sec chico" id="d-mas-mail">+ Agregar otro correo</button></div>
-    </section>
     <section><h2>Firma <span class="req">*</span></h2>
       <div class="nota">Guardá en el celular la imagen de tu firma (PNG o JPG) y elegila acá.</div>
       <div class="firma" id="d-firma-prev">${c.firma ? '<img id="d-firma-img" alt="Firma">' : 'Vista previa de la firma'}</div>
       <label class="btn sec chico" style="cursor:pointer">Elegir archivo de la firma<input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" id="d-firma-arch" class="oculto"></label>
     </section>
-    <section><h2>Respaldo</h2>
-      <div class="nota">Tus rendiciones quedan solo en este celular. Exportá una copia de vez en cuando por si lo perdés o lo cambiás.</div>
+    ${primera ? `<section><h2>¿Ya usabas la app en otro celular?</h2>
+      <div class="nota">Si tenés una copia de seguridad, recuperala acá y no hace falta cargar nada más.</div>
+      <label class="btn sec chico" style="cursor:pointer">Recuperar copia de seguridad<input type="file" accept=".json,application/json" id="d-import" class="oculto"></label>
+    </section>` : `<section><h2>Copia de seguridad</h2>
+      <div class="nota">Tus rendiciones quedan solo en este celular. Si lo perdés o lo cambiás, se pierden.</div>
+      <ol class="pasos">
+        <li><b>Crear copia</b> guarda todo (datos, firma, rendiciones y comprobantes) en un archivo. No hace falta abrirlo.</li>
+        <li>Guardá ese archivo fuera del celular: en OneDrive o mandátelo por correo.</li>
+        <li>En un celular nuevo, instalá la app y tocá <b>Recuperar copia</b> con ese archivo.</li>
+      </ol>
       <div class="grid2">
-        <button class="btn sec chico" id="d-export">Exportar copia</button>
-        <label class="btn sec chico" style="cursor:pointer">Importar copia<input type="file" accept=".json,application/json" id="d-import" class="oculto"></label>
+        <button class="btn sec chico" id="d-export">Crear copia</button>
+        <label class="btn sec chico" style="cursor:pointer">Recuperar copia<input type="file" accept=".json,application/json" id="d-import" class="oculto"></label>
       </div>
-    </section>
+    </section>`}
     <div class="err" id="d-err"></div>
     <button class="btn" id="d-guardar">Guardar</button>
   </main>`;
   let firma = c.firma || null;
   if (firma) $('#d-firma-img').src = URL.createObjectURL(firma);
-  const mails = (c.correos || (c.correo ? [c.correo] : [])).slice(); if (!mails.length) mails.push('');
-  const pintarMails = () => {
-    $('#d-mails').innerHTML = mails.map((m, i) => `<div style="display:flex;gap:8px"><input type="email" inputmode="email" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}" style="flex:1 1 auto;min-width:0">${mails.length > 1 ? `<button class="op" data-quitar="${i}" aria-label="Quitar correo ${i + 1}" style="flex:0 0 48px">✕</button>` : ''}</div>`).join('');
-    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { mails[+el.dataset.mail] = el.value.trim(); }));
-    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { mails.splice(+b.dataset.quitar, 1); pintarMails(); }));
-  };
-  pintarMails();
-  conectar('#d-mas-mail', 'click', () => { mails.push(''); pintarMails(); const l = document.querySelectorAll('[data-mail]'); l[l.length - 1].focus(); });
   conectar('#d-tarjeta', 'input', e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); });
   const tomarFirma = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -181,10 +175,11 @@ async function vDatos() {
   conectar('#d-export', 'click', exportar);
   conectar('#d-import', 'change', importar);
   conectar('#d-guardar', 'click', async () => {
-    const n = { nombre: $('#d-nombre').value.trim(), tarjeta: $('#d-tarjeta').value.trim(), saludo: $('#d-saludo').value.trim(), correos: mails.map(m => m.trim()).filter(Boolean), firma };
+    // Saludo y correos ya no se cargan acá (van en la pantalla del correo), pero se conservan.
+    const n = { ...c, nombre: $('#d-nombre').value.trim(), tarjeta: $('#d-tarjeta').value.trim(), firma };
     const faltan = [];
     if (!n.nombre) faltan.push('nombre'); if (!/^\d{4}$/.test(n.tarjeta)) faltan.push('4 números de la tarjeta');
-    if (!n.saludo) faltan.push('saludo'); if (!n.correos.length || !n.correos.every(m => /^\S+@\S+\.\S+$/.test(m))) faltan.push('correos válidos'); if (!n.firma) faltan.push('firma');
+    if (!n.firma) faltan.push('firma');
     if (faltan.length) { $('#d-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
     await kvSet('config', n); CONFIG = n; aviso('Datos guardados'); ir('inicio');
   });
@@ -375,7 +370,6 @@ async function vCerrar() {
   $('#app').innerHTML = encabezado({ titulo: 'Cerrar rendición', sub: r.destino, atras: true }) + `
   <main>
     <div class="aviso">En esta versión los importes son los que cargaste. La comparación automática con el resumen de la tarjeta llega en la próxima versión: antes de generar, revisá que coincidan con el resumen.</div>
-    <label class="campo"><span>Fecha de cierre del resumen <span class="req">*</span></span><input id="c-cierre" type="date" value="${r.cierre || ''}"></label>
     <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="c-vto" type="date" value="${r.vencimiento || ''}"></label>
     <div class="grid2">
       <div class="tarjeta"><div class="nota" style="font-weight:600">Tarjeta · ${t.length} gastos</div>${montoGrande(sum(t))}</div>
@@ -386,9 +380,9 @@ async function vCerrar() {
   </main>`;
   conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
   conectar('#c-generar', 'click', async () => {
-    const cierre = $('#c-cierre').value, vto = $('#c-vto').value;
-    if (!cierre || !vto) { $('#c-err').textContent = 'Completá la fecha de cierre y el vencimiento.'; return; }
-    r.cierre = cierre; r.vencimiento = vto; await guardar('rendiciones', r);
+    const vto = $('#c-vto').value;
+    if (!vto) { $('#c-err').textContent = 'Completá el vencimiento de la tarjeta.'; return; }
+    r.vencimiento = vto; await guardar('rendiciones', r);
     const b = $('#c-generar'); b.disabled = true; b.textContent = 'Generando…';
     try {
       const archivos = [];
@@ -409,19 +403,31 @@ const limpiarNombre = s => s.replace(/[\\/:*?"<>|\n\r]+/g, ' ').replace(/\s+/g, 
 async function vListo() {
   const r = await uno('rendiciones', vista.rid);
   const a = vista.archivos;
-  const texto = `${CONFIG.saludo || 'Hola ' + (CONFIG.destinatario || '')}, envío rendición correspondiente al resumen de fecha ${fCorta(r.cierre)}, con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` +
-    (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '') + `\n\nSaludos,\n${CONFIG.nombre}`;
-  const asunto = `Rendición de gastos - ${r.destino}`;
-  const para = (CONFIG.correos || [CONFIG.correo]).filter(Boolean).join(',');
+  // Lo que se edita queda en la vista, para no perderlo si la pantalla se vuelve a pintar.
+  if (vista.texto == null) {
+    const saludo = CONFIG.saludo || 'Hola';
+    vista.texto = (vista.totT
+      ? `${saludo}, envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
+      : `${saludo}, envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}`;
+  }
+  if (vista.asunto == null) vista.asunto = `Rendición de gastos - ${r.destino}`;
+  if (!vista.para) { vista.para = (CONFIG.correos || (CONFIG.correo ? [CONFIG.correo] : [])).slice(); if (!vista.para.length) vista.para.push(''); }
+  const para = vista.para;
   $('#app').innerHTML = encabezado({ titulo: 'PDF listos', sub: r.destino, atras: true }) + `
   <main>
     <section><h2>1 · Guardá los PDF en el celular</h2>
       ${a.map((f, i) => `<button class="btn sec chico" data-dl="${i}">Guardar PDF: ${esc(f.etiqueta)}</button>`).join('')}
       <div class="nota">En iPhone, al abrir cada PDF tocá Compartir y "Guardar en Archivos".</div>
     </section>
-    <section><h2>2 · Mandá el correo</h2>
-      <div class="tarjeta" style="white-space:pre-line;font-size:14px">${esc(texto)}</div>
-      <a class="btn" href="mailto:${para}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(texto)}">Abrir el correo</a>
+    <section><h2>2 · Revisá y mandá el correo</h2>
+      <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Para <span class="req">*</span></span>
+        <div id="l-mails" style="display:flex;flex-direction:column;gap:8px"></div>
+        <button class="btn sec chico" id="l-mas-mail">+ Agregar otro correo</button></div>
+      <label class="campo">Asunto<input id="l-asunto" value="${esc(vista.asunto)}"></label>
+      <label class="campo">Texto del correo<textarea id="l-texto" class="correo">${esc(vista.texto)}</textarea></label>
+      <div class="nota">Podés cambiar cualquier parte del texto. Los correos y el saludo quedan guardados para la próxima rendición.</div>
+      <div class="err" id="l-err"></div>
+      <a class="btn" id="l-abrir" href="#">Abrir el correo</a>
       <div class="nota">Si el celular pregunta con qué app abrirlo, elegí Outlook. Después adjuntá los PDF que guardaste en el paso 1.</div>
     </section>
     <section><h2>3 · Al terminar</h2>
@@ -431,6 +437,26 @@ async function vListo() {
   </main>`;
   conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
   document.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', () => descargar(a[+b.dataset.dl])));
+  const validos = () => para.map(m => m.trim()).filter(Boolean);
+  const armarEnlace = () => { $('#l-abrir').href = `mailto:${validos().join(',')}?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`; };
+  const pintarMails = () => {
+    $('#l-mails').innerHTML = para.map((m, i) => `<div style="display:flex;gap:8px"><input type="email" inputmode="email" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}" style="flex:1 1 auto;min-width:0">${para.length > 1 ? `<button class="op" data-quitar="${i}" aria-label="Quitar correo ${i + 1}" style="flex:0 0 48px">✕</button>` : ''}</div>`).join('');
+    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { para[+el.dataset.mail] = el.value.trim(); armarEnlace(); }));
+    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { para.splice(+b.dataset.quitar, 1); pintarMails(); armarEnlace(); }));
+  };
+  pintarMails(); armarEnlace();
+  conectar('#l-mas-mail', 'click', () => { para.push(''); pintarMails(); const l = document.querySelectorAll('[data-mail]'); l[l.length - 1].focus(); });
+  conectar('#l-asunto', 'input', e => { vista.asunto = e.target.value; armarEnlace(); });
+  conectar('#l-texto', 'input', e => { vista.texto = e.target.value; armarEnlace(); });
+  conectar('#l-abrir', 'click', e => {
+    const lista = validos();
+    if (!lista.length || !lista.every(m => /^\S+@\S+\.\S+$/.test(m))) { e.preventDefault(); $('#l-err').textContent = 'Revisá los correos de "Para": falta alguno o no es válido.'; return; }
+    $('#l-err').textContent = '';
+    // Recuerda los destinatarios y el saludo (lo que va antes de la primera coma) para la próxima vez.
+    const s = vista.texto.match(/^([^,\n]{1,60}),/);
+    CONFIG = { ...CONFIG, correos: lista, saludo: s ? s[1].trim() : CONFIG.saludo };
+    kvSet('config', CONFIG);
+  });
   conectar('#l-enviada', 'click', async () => {
     if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
     const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
@@ -459,7 +485,7 @@ async function pdfPlanilla(r, lista) {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
   const doc = await PDFDocument.create();
   const f = await doc.embedFont(StandardFonts.Helvetica), fb = await doc.embedFont(StandardFonts.HelveticaBold), fbi = await doc.embedFont(StandardFonts.HelveticaBoldOblique);
-  const logo = await doc.embedJpg(await (await fetch('logo.jpg')).arrayBuffer());
+  const logo = await doc.embedPng(await (await fetch('logo-planilla.png')).arrayBuffer());
   const firma = CONFIG.firma ? await doc.embedJpg(await CONFIG.firma.arrayBuffer()) : null;
   const negro = rgb(0, 0, 0), gris = rgb(0.85, 0.85, 0.85);
   const W = 595.28, H = 841.89, X0 = 28, X1 = W - 28, AN = X1 - X0;
@@ -476,8 +502,8 @@ async function pdfPlanilla(r, lista) {
   const cabecera = (p) => {
     let y = H - 40;
     rect(p, X0, y - 34, AN, 34, 1, rgb(0.85, 0.85, 0.85));
-    const lw = 100, lh = lw * logo.height / logo.width;
-    p.drawImage(logo, { x: X0 + 4, y: y - 17 - lh / 2, width: lw, height: lh });
+    const lw = 108, lh = lw * logo.height / logo.width;
+    p.drawImage(logo, { x: X0 + 6, y: y - 17 - lh / 2, width: lw, height: lh });
     centro(p, 'RENDICIÓN DE GASTOS COMERCIAL', X0 + 120, X0 + 390, y - 21, 11, fb);
     txt(p, 'Cod: AF-RE-002 REV.00', X0 + 400, y - 14, 8.5); txt(p, 'Fecha: 22/01/2026', X0 + 400, y - 25, 8.5);
     y -= 34;
@@ -595,20 +621,21 @@ async function exportar() {
     rendiciones: await todos('rendiciones'),
     gastos: await Promise.all(gs.map(async g => ({ ...g, archivo: g.archivo ? { ...g.archivo, blob: await aBase64(g.archivo.blob) } : null })))
   };
-  descargar({ nombre: `respaldo-rendicion-${hoy()}.json`, blob: new Blob([JSON.stringify(copia)], { type: 'application/json' }) });
+  descargar({ nombre: `Rendicion - copia de seguridad - ${hoy()}.json`, blob: new Blob([JSON.stringify(copia)], { type: 'application/json' }) });
   await kvSet('ultimoRespaldo', Date.now());
+  await avisoModal('Se creó el archivo "Rendicion - copia de seguridad". No hace falta abrirlo: guardalo en OneDrive o mandátelo por correo. Solo lo vas a usar si cambiás o perdés el celular.', 'Copia creada');
 }
 async function importar(e) {
   const f = e.target.files[0]; if (!f) return;
   try {
     const c = JSON.parse(await f.text());
-    if (c.app !== 'rendicion') throw new Error('El archivo no es un respaldo de esta app.');
-    if (!await confirmar('Se van a agregar las rendiciones del respaldo a las de este celular.', { ok: 'Importar' })) return;
+    if (c.app !== 'rendicion') throw new Error('el archivo no es una copia de seguridad de esta app.');
+    if (!await confirmar('Se van a agregar a este celular las rendiciones de la copia. Tus datos (nombre, tarjeta y firma) se reemplazan por los de la copia.', { ok: 'Recuperar' })) return;
     if (c.config) { c.config.firma = c.config.firma ? await deBase64(c.config.firma) : null; await kvSet('config', c.config); CONFIG = c.config; }
     for (const r of c.rendiciones || []) await guardar('rendiciones', r);
     for (const g of c.gastos || []) { if (g.archivo) g.archivo.blob = await deBase64(g.archivo.blob); await guardar('gastos', g); }
-    aviso('Respaldo importado'); ir('inicio');
-  } catch (err) { await avisoModal('No se pudo importar: ' + err.message); }
+    aviso('Copia recuperada'); ir('inicio');
+  } catch (err) { await avisoModal('No se pudo recuperar la copia: ' + err.message); }
 }
 
 // ---------- Arranque ----------
@@ -633,7 +660,7 @@ async function importar(e) {
   }
   // Recordatorio de respaldo si hay gastos y pasaron más de 14 días.
   const ult = await kvGet('ultimoRespaldo'); const hay = (await todos('gastos')).length;
-  if (hay && (!ult || Date.now() - ult > 14 * 864e5)) setTimeout(() => aviso('Hace tiempo que no exportás una copia de respaldo (Mis datos).'), 800);
-  $('#app').innerHTML = `<div class="portada"><img src="logo.jpg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
+  if (hay && (!ult || Date.now() - ult > 14 * 864e5)) setTimeout(() => aviso('Hace tiempo que no creás una copia de seguridad (en Mis datos).'), 800);
+  $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
   setTimeout(() => ir(CONFIG ? 'inicio' : 'datos'), 2000);
 })();
