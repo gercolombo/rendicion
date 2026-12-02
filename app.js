@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v7
+/* Rendición de gastos — prototipo v8
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -168,7 +168,7 @@ function abrirCapa(cerrar) { capa = cerrar; history.pushState({ ...history.state
 function cerrarCapa() { if (capa) history.back(); }
 
 async function pintar() {
-  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
+  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, resumen: vResumen, elegir: vElegir, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
   await f();
 }
 
@@ -212,24 +212,44 @@ async function vDatos() {
   });
 }
 
-// ---------- Inicio: mis rendiciones ----------
+// ---------- Inicio: gastos sin rendir y rendiciones ----------
+function itemGasto(g, i = null) {
+  const comp = g.archivo ? (g.archivo.tipo === 'pdf' ? `PDF${g.archivo.paginas > 1 ? `, ${g.archivo.paginas} págs.` : ''}` : 'foto') : 'sin comprobante';
+  const pago = g.rendicion ? '' : ` · ${g.pago === 'Efectivo' ? 'efectivo' : 'tarjeta'}`;
+  return `<li><button data-g="${g.id}">${i != null ? `<div class="num">${i + 1}</div>` : ''}<div class="txt"><b class="${g.revisar ? 'sug' : ''}">${esc(g.concepto || 'Gasto')}</b><span>${fCorta(g.fecha)} · ${comp}${pago}${g.revisar || g.dudoso ? ' · <span class="revisar">para revisar</span>' : ''}</span></div><div class="imp">$ ${pesos(g.importe)}</div></button></li>`;
+}
 async function vInicio() {
   if (!CONFIG) return cambiar('datos');
-  const rs = (await todos('rendiciones')).sort((a, b) => (b.creada || 0) - (a.creada || 0));
+  const rs = (await todos('rendiciones')).sort((a, b) => (b.vencimiento || '').localeCompare(a.vencimiento || '') || (b.creada || 0) - (a.creada || 0));
   const gs = await todos('gastos');
+  const sinRendir = ordenar(gs.filter(g => !g.rendicion));
   const bandeja = (await kvGet('bandeja')) || [];
   $('#app').innerHTML = encabezado({ titulo: 'Mis rendiciones', ajustes: true, usuario: CONFIG.nombre }) + `
   <main>
-    ${bandeja.length ? `<div class="aviso">Recibiste ${bandeja.length} archivo(s) compartido(s). Abrí una rendición para cargarlos como gasto.</div>` : ''}
-    <a class="btn" href="#" id="i-nueva">+ Nueva rendición</a>
-    ${rs.length ? `<ul class="lista">${rs.map(r => {
-      const g = gs.filter(x => x.rendicion === r.id);
-      const tot = g.reduce((a, x) => a + x.importe, 0);
-      return `<li><button data-r="${r.id}"><div class="txt"><b>${esc(r.destino)}</b><span>Vence ${fCorta(r.vencimiento)} · ${g.length} gastos${r.enviada ? ' · enviada' : ''}</span></div><div class="imp">$ ${pesos(tot)}</div></button></li>`;
-    }).join('')}</ul>` : '<div class="vacio">Todavía no tenés rendiciones.</div>'}
+    ${bandeja.length ? `<button class="btn sec" id="i-bandeja">${bandeja.length === 1 ? 'Cargar el archivo compartido' : `Cargar ${bandeja.length} archivos compartidos`}</button>` : ''}
+    <div class="grid2">
+      <button class="btn" id="i-gasto">+ Cargar gasto</button>
+      <label class="btn sec" style="cursor:pointer">Cargar resumen<input type="file" accept="application/pdf,.pdf" id="i-resumen" class="oculto"></label>
+    </div>
+    <section><h2>Gastos sin rendir${sinRendir.length ? ` (${sinRendir.length})` : ''}</h2>
+      ${sinRendir.length ? `<ul class="lista">${sinRendir.map(g => itemGasto(g)).join('')}</ul>` : '<div class="vacio">No tenés gastos sin rendir.</div>'}
+      <div class="nota">Los gastos con tarjeta esperan acá hasta que cargues el resumen. Los de efectivo pasan solos a la rendición del período.</div>
+    </section>
+    <section><h2>Rendiciones</h2>
+      ${rs.length ? `<ul class="lista">${rs.map(r => {
+        const g = gs.filter(x => x.rendicion === r.id);
+        const tot = g.reduce((a, x) => a + x.importe, 0), rev = g.filter(x => x.revisar || x.dudoso).length;
+        return `<li><button data-r="${r.id}"><div class="txt"><b>${esc(r.destino)}</b><span>Vence ${fCorta(r.vencimiento)} · ${g.length} gastos${rev ? ` · <span class="revisar">${rev} para revisar</span>` : ''}${r.enviada ? ' · enviada' : ''}</span></div><div class="imp">$ ${pesos(tot)}</div></button></li>`;
+      }).join('')}</ul>` : '<div class="vacio">Todavía no tenés rendiciones. Se crean al cargar el resumen de la tarjeta.</div>'}
+      <button class="enlace" id="i-nueva" style="align-self:flex-start">Crear una rendición sin resumen</button>
+    </section>
   </main>`;
   conectar('#ajustes', 'click', () => ir('datos'));
-  conectar('#i-nueva', 'click', e => { e.preventDefault(); ir('nueva'); });
+  conectar('#i-gasto', 'click', () => ir('gasto', { pagoInicial: 'Tarjeta' }));
+  conectar('#i-resumen', 'change', cargarResumen);
+  conectar('#i-nueva', 'click', () => ir('nueva'));
+  conectar('#i-bandeja', 'click', async () => { const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b); ir('gasto', {}, { compartido: f }); });
+  document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => ir('gasto', { gid: b.dataset.g })));
   document.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => ir('rendicion', { rid: b.dataset.r, pago: 'Tarjeta' })));
 }
 
@@ -277,31 +297,45 @@ async function vNueva() {
 }
 
 // ---------- Rendición ----------
+// Orden cronológico; los consumos del resumen mantienen el orden del resumen.
 function ordenar(lista) {
-  return lista.slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.creado - b.creado));
+  const n = g => (g.resumen ? g.resumen.n : 1e9);
+  return lista.slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || n(a) - n(b) || (a.creado - b.creado));
 }
+function controlTotal(suma, total) {
+  return suma === total
+    ? `<div class="ok">✓ Los gastos con tarjeta suman $ ${pesos(suma)}, igual que el total de tu tarjeta en el resumen.</div>`
+    : `<div class="aviso">Los gastos con tarjeta suman $ ${pesos(suma)} y el total de tu tarjeta en el resumen es $ ${pesos(total)}. Revisá la diferencia antes de enviar.</div>`;
+}
+// Saca de un gasto los datos del resumen y le devuelve fecha e importe propios (vuelve a Gastos sin rendir).
+function aSinRendir(g, valores) { const { resumen, ticket, revisar, dudoso, ...resto } = g; return { ...resto, ...valores, rendicion: null }; }
+
 async function vRendicion() {
   const r = await uno('rendiciones', vista.rid);
   if (!r) return volverA('inicio');
   await kvSet('ultima', r.id);
+  const deRes = !!r.deResumen;
   const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
   const t = ordenar(gs.filter(g => g.pago === 'Tarjeta')), e = ordenar(gs.filter(g => g.pago === 'Efectivo'));
   const sum = l => l.reduce((a, x) => a + x.importe, 0);
   const pago = vista.pago || 'Tarjeta';
   const lista = pago === 'Tarjeta' ? t : e;
-  const bandeja = (await kvGet('bandeja')) || [];
   const sinComp = l => l.filter(g => !g.archivo).length;
-  $('#app').innerHTML = encabezado({ titulo: r.destino, sub: 'Vence la tarjeta: ' + fCorta(r.vencimiento), atras: true }) + `
+  const rev = gs.filter(g => g.revisar || g.dudoso).length;
+  $('#app').innerHTML = encabezado({ titulo: r.destino, sub: `Vence ${fCorta(r.vencimiento)}${deRes ? ` · cierre ${fCorta(r.cierre)}` : ''}`, atras: true }) + `
   <main>
-    ${bandeja.length ? `<button class="btn sec" id="r-bandeja">Cargar ${bandeja.length} archivo(s) compartido(s)</button>` : ''}
+    ${deRes ? controlTotal(sum(t), r.totalResumen) : ''}
+    ${rev ? `<div class="aviso">${rev === 1 ? 'Hay 1 gasto para revisar' : `Hay ${rev} gastos para revisar`}: en gris, lo que la app completó sola, y tickets que no coinciden exacto con el resumen. Tocá cada uno para confirmarlo.</div>` : ''}
     <div class="grid2">
       <button class="tarjeta resumen ${pago === 'Tarjeta' ? 'si' : ''}" data-p="Tarjeta"><span class="nota" style="font-weight:600;color:var(--sub)">Tarjeta</span>${montoGrande(sum(t))}<span class="nota">${t.length} gastos${sinComp(t) ? ` · ${sinComp(t)} sin comprobante` : ''}</span></button>
       <button class="tarjeta resumen ${pago === 'Efectivo' ? 'si' : ''}" data-p="Efectivo"><span class="nota" style="font-weight:600;color:var(--sub)">Efectivo</span>${montoGrande(sum(e))}<span class="nota">${e.length} gastos</span></button>
     </div>
     <section><h2>Gastos ${pago === 'Tarjeta' ? 'con tarjeta' : 'en efectivo'}, en orden cronológico</h2>
-      ${lista.length ? `<ul class="lista">${lista.map((g, i) => `<li><button data-g="${g.id}"><div class="num">${i + 1}</div><div class="txt"><b>${esc(g.concepto)}</b><span>${fCorta(g.fecha)} · ${g.archivo ? (g.archivo.tipo === 'pdf' ? `PDF${g.archivo.paginas > 1 ? `, ${g.archivo.paginas} págs.` : ''}` : 'foto') : 'sin comprobante'}</span></div><div class="imp">$ ${pesos(g.importe)}</div></button></li>`).join('')}</ul>` : '<div class="vacio">Todavía no hay gastos.</div>'}
+      ${lista.length ? `<ul class="lista">${lista.map((g, i) => itemGasto(g, i)).join('')}</ul>` : '<div class="vacio">Todavía no hay gastos.</div>'}
     </section>
-    <button class="btn" id="r-agregar">+ Agregar gasto</button>
+    ${deRes && pago === 'Tarjeta'
+      ? '<div class="nota">Los gastos con tarjeta salen del resumen. Tocá cada uno para agregar o cambiar el comprobante.</div>'
+      : `<button class="btn" id="r-agregar">+ Agregar gasto${deRes ? ' en efectivo' : ''}</button>`}
     <button class="btn sec" id="r-cerrar" ${gs.length ? '' : 'disabled'}>Cerrar rendición</button>
     <button class="btn sec chico" id="r-editar">Editar nombre o vencimiento</button>
     <button class="btn peligro chico" id="r-borrar">Borrar esta rendición</button>
@@ -310,15 +344,20 @@ async function vRendicion() {
   conectar('#r-editar', 'click', () => ir('editar', { rid: r.id }));
   document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => cambiar('rendicion', { rid: r.id, pago: b.dataset.p })));
   document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => ir('gasto', { rid: r.id, gid: b.dataset.g })));
-  conectar('#r-agregar', 'click', () => ir('gasto', { rid: r.id, pagoInicial: pago }));
-  conectar('#r-bandeja', 'click', async () => {
-    const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b);
-    ir('gasto', { rid: r.id }, { compartido: f });
-  });
+  conectar('#r-agregar', 'click', () => ir('gasto', { rid: r.id, pagoInicial: deRes ? 'Efectivo' : pago }));
   conectar('#r-cerrar', 'click', () => ir('cerrar', { rid: r.id }));
   conectar('#r-borrar', 'click', async () => {
-    if (!await confirmar('¿Borrar esta rendición y todos sus gastos? No se puede deshacer.', { ok: 'Borrar' })) return;
-    for (const g of gs) await borrar('gastos', g.id);
+    const msg = deRes
+      ? '¿Borrar esta rendición? Los tickets y los gastos en efectivo vuelven a Gastos sin rendir, y podés cargar el resumen de nuevo.'
+      : '¿Borrar esta rendición y todos sus gastos? No se puede deshacer.';
+    if (!await confirmar(msg, { ok: 'Borrar' })) return;
+    for (const g of gs) {
+      if (!deRes) await borrar('gastos', g.id);
+      else if (g.pago === 'Efectivo') await guardar('gastos', { ...g, rendicion: null });
+      else if (g.ticket) await guardar('gastos', aSinRendir(g, g.ticket));
+      else if (g.archivo) await guardar('gastos', aSinRendir(g, { fecha: g.fecha, importe: g.importe }));
+      else await borrar('gastos', g.id);
+    }
     await borrar('rendiciones', r.id); aviso('Rendición borrada'); volver();
   });
 }
@@ -326,10 +365,15 @@ async function vRendicion() {
 // ---------- Cargar / editar gasto ----------
 async function vGasto() {
   const editando = vista.gid ? await uno('gastos', vista.gid) : null;
-  const g = editando || { id: id(), rendicion: vista.rid, tipo: '', personas: 1, concepto: '', importe: null, fecha: hoy(), pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
-  const st = { noches: null, ...g, conceptoManual: !!editando, mas: false };
+  if (vista.gid && !editando) return volver();
+  const g = editando || { id: id(), rendicion: vista.rid || null, tipo: '', personas: 1, concepto: '', importe: null, fecha: hoy(), pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
+  // Lo que la app completó sola (revisar) se puede rearmar al elegir el tipo; lo que escribiste vos, no.
+  const st = { noches: null, ...g, conceptoManual: !!editando && !g.revisar, mas: false };
   if (vista.compartido) { st.archivo = await prepararArchivo(new File([vista.compartido.blob], vista.compartido.nombre, { type: vista.compartido.tipo })); st.todasPaginas = !st.archivo.copias; }
-  const r = await uno('rendiciones', vista.rid);
+  const r = st.rendicion ? await uno('rendiciones', st.rendicion) : null;
+  const linea = st.resumen || null; // consumo del resumen de la tarjeta: fecha e importe fijos
+  const esPropina = linea && /PROPINA/i.test(linea.detalle);
+  const enBolsa = linea ? (await todos('gastos')).filter(x => !x.rendicion && x.pago === 'Tarjeta').length : 0;
 
   // Devuelve partes del concepto: las confirmadas en negro y las sugeridas (no elegidas) en gris.
   const partesConcepto = () => {
@@ -343,11 +387,22 @@ async function vGasto() {
     return [[st.tipo, false]];
   };
   const armarConcepto = () => partesConcepto().map(x => x[0]).join('');
+  const notaPago = () => {
+    if (linea) return '';
+    if (st.pago === 'Efectivo') return 'Va sola a la rendición del período, según la fecha.';
+    return r && !r.deResumen ? '' : 'Queda en Gastos sin rendir hasta que cargues el resumen de la tarjeta.';
+  };
 
   const pintarForm = () => {
     const lista = st.mas ? TIPOS_TOP.concat(TIPOS_RESTO) : (st.tipo && !TIPOS_TOP.includes(st.tipo) ? TIPOS_TOP.concat([st.tipo]) : TIPOS_TOP);
-    $('#app').innerHTML = encabezado({ titulo: editando ? 'Editar gasto' : 'Nuevo gasto', sub: r ? r.destino : '', atras: true }) + `
+    const difTicket = linea && st.ticket && (st.ticket.importe !== linea.importe || st.ticket.fecha !== linea.fecha);
+    $('#app').innerHTML = encabezado({ titulo: !editando ? 'Nuevo gasto' : (linea ? 'Gasto del resumen' : 'Editar gasto'), sub: r ? r.destino : 'Gastos sin rendir', atras: true }) + `
     <main>
+      ${linea ? `<div class="tarjeta" style="display:flex;flex-direction:column;gap:6px">
+        <div class="nota" style="font-weight:600;color:var(--sub)">Del resumen de la tarjeta</div>
+        <div class="fila-dato"><span>${fCorta(linea.fecha)} · ${esc(linea.detalle)}</span><b>$ ${pesos(linea.importe)}</b></div>
+        ${difTicket ? `<div class="nota">Tu ticket: $ ${pesos(st.ticket.importe)} del ${fCorta(st.ticket.fecha)}. En la planilla van la fecha y el importe del resumen.</div>` : ''}
+      </div>` : ''}
       <section><h2>1 · Comprobante</h2>
         <div class="preview" id="g-prev">${st.archivo ? (st.archivo.tipo === 'pdf' ? `PDF cargado: ${esc(st.archivo.nombre)}<br>${st.archivo.paginas} página(s)` : '<img alt="Foto del comprobante">') : (st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}</div>
         ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="nota">${st.archivo.copias ? `Las ${st.archivo.paginas} páginas parecen copias (original, duplicado…): se incluye solo la primera.` : `Se incluyen las ${st.archivo.paginas} páginas.`} <button class="enlace" id="g-pg">${st.todasPaginas ? 'Incluir solo la primera' : 'Incluir todas'}</button></div>` : ''}
@@ -356,8 +411,11 @@ async function vGasto() {
           <label class="op" style="display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer">PDF o captura<input type="file" accept="image/*,application/pdf,.pdf" id="g-arch" class="oculto"></label>
           <button class="op" id="g-sin">Sin comprobante</button>
         </div>
+        ${linea && !st.archivo && enBolsa ? `<button class="btn sec chico" id="g-elegir">Elegir de Gastos sin rendir (${enBolsa})</button>` : ''}
+        ${linea && st.archivo && st.ticket ? '<button class="enlace" id="g-separar" style="align-self:flex-start">Este comprobante no es de este gasto</button>' : ''}
       </section>
       <section><h2>2 · Tipo de gasto</h2>
+        ${esPropina ? '<div class="nota">Propina: elegí si fue almuerzo o cena.</div>' : ''}
         <div class="chips">${lista.map(t => `<button class="chip ${st.tipo === t ? 'si' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip mas" id="g-mas" aria-expanded="${st.mas}">${st.mas ? 'Menos' : 'Más…'}</button></div>
       </section>
       <section><h2>3 · Datos</h2>
@@ -368,50 +426,275 @@ async function vGasto() {
         ${st.conceptoManual
           ? `<label class="campo">Concepto<input id="g-conc" value="${esc(st.concepto)}"></label>`
           : `<div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Concepto</span>
-             <div class="concepto">${partesConcepto().length ? partesConcepto().map(([t, sug]) => `<span class="${sug ? 'sug' : ''}">${esc(t)}</span>`).join('') : '<span class="sug">Elegí el tipo de gasto</span>'}
+             <div class="concepto">${partesConcepto().length ? partesConcepto().map(([t, sug]) => `<span class="${sug || st.revisar ? 'sug' : ''}">${esc(t)}</span>`).join('') : `<span class="sug">${esc(st.concepto || 'Elegí el tipo de gasto')}</span>`}
              <button class="enlace" id="g-editar">Editar</button></div>
-             ${partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
-        <label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
+             ${st.revisar || partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
+        ${linea ? '' : `<label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
         <label class="campo"><span>Fecha de pago <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Forma de pago</span>
-          <div class="segm"><button data-pago="Tarjeta" class="${st.pago === 'Tarjeta' ? 'si' : ''}">Tarjeta</button><button data-pago="Efectivo" class="${st.pago === 'Efectivo' ? 'si' : ''}">Efectivo</button></div></div>
+          <div class="segm"><button data-pago="Tarjeta" class="${st.pago === 'Tarjeta' ? 'si' : ''}">Tarjeta</button><button data-pago="Efectivo" class="${st.pago === 'Efectivo' ? 'si' : ''}">Efectivo</button></div>
+          ${notaPago() ? `<div class="nota">${notaPago()}</div>` : ''}</div>`}
         <label class="campo">Nota (opcional)<input id="g-nota" value="${esc(st.nota)}" placeholder="Ej.: recargo tarjeta 10%"></label>
       </section>
       <div class="err" id="g-err"></div>
       <button class="btn" id="g-guardar">Guardar gasto</button>
-      ${editando ? '<button class="btn peligro chico" id="g-borrar">Eliminar gasto</button>' : ''}
+      ${editando && !linea ? '<button class="btn peligro chico" id="g-borrar">Eliminar gasto</button>' : ''}
       <div class="nota" style="text-align:center">Funciona sin señal. Los datos quedan en tu celular.</div>
     </main>`;
     if (st.archivo && st.archivo.tipo === 'img') $('#g-prev img').src = URL.createObjectURL(st.archivo.blob);
-    const leer = () => { if ($('#g-conc')) st.concepto = $('#g-conc').value; st.nota = $('#g-nota').value; st.fecha = $('#g-fecha').value; const c = centavos($('#g-imp').value); st.importe = c; };
+    const leer = () => {
+      if ($('#g-conc')) st.concepto = $('#g-conc').value; st.nota = $('#g-nota').value;
+      if (!linea) { st.fecha = $('#g-fecha').value; st.importe = centavos($('#g-imp').value); }
+    };
     const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm(); };
     conectar('#g-cam', 'change', tomar); conectar('#g-arch', 'change', tomar);
-    conectar('#g-sin', 'click', () => { leer(); st.archivo = null; st.sinComprobante = true; pintarForm(); });
+    conectar('#g-sin', 'click', () => { leer(); st.archivo = null; st.ticket = null; st.sinComprobante = true; pintarForm(); });
     conectar('#g-pg', 'click', () => { leer(); st.todasPaginas = !st.todasPaginas; pintarForm(); });
-    document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { leer(); st.tipo = b.dataset.t; st.mas = false; if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm(); }));
+    document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => {
+      leer(); st.tipo = b.dataset.t; st.mas = false;
+      if (esPropina && COMIDAS.includes(st.tipo) && !st.nota.trim()) st.nota = 'propina';
+      if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm();
+    }));
     conectar('#g-mas', 'click', () => { leer(); st.mas = !st.mas; pintarForm(); });
     document.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', () => { leer(); st.personas = +b.dataset.n; if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm(); }));
     document.querySelectorAll('[data-pago]').forEach(b => b.addEventListener('click', () => { leer(); st.pago = b.dataset.pago; pintarForm(); }));
     conectar('#g-conc', 'input', () => { st.conceptoManual = true; });
-    conectar('#g-editar', 'click', () => { leer(); st.concepto = armarConcepto(); st.conceptoManual = true; pintarForm(); setTimeout(() => $('#g-conc') && $('#g-conc').focus(), 50); });
+    conectar('#g-editar', 'click', () => { leer(); st.concepto = armarConcepto() || st.concepto; st.conceptoManual = true; pintarForm(); setTimeout(() => $('#g-conc') && $('#g-conc').focus(), 50); });
     document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); st.noches = +b.dataset.no; pintarForm(); }));
     conectar('#g-imp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
     conectar('#g-imp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
     conectar('#atras', 'click', () => volver());
+    conectar('#g-elegir', 'click', () => ir('elegir', { gid: st.id }));
+    conectar('#g-separar', 'click', async () => {
+      if (!await confirmar('El comprobante vuelve a Gastos sin rendir y este gasto queda sin comprobante.', { titulo: 'Separar comprobante', ok: 'Separar' })) return;
+      const actual = await uno('gastos', st.id);
+      await guardar('gastos', { ...aSinRendir(actual, actual.ticket), id: id() });
+      await guardar('gastos', { ...actual, archivo: null, ticket: null, revisar: true, dudoso: false });
+      aviso('Comprobante separado'); cambiar('gasto', { rid: vista.rid, gid: st.id });
+    });
     conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); volver({ pago: st.pago }); });
     conectar('#g-guardar', 'click', async () => {
       leer();
       const faltan = [];
       if (!st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto');
-      if (!st.importe || st.importe <= 0) faltan.push('importe');
-      if (!st.fecha) faltan.push('fecha de pago');
+      if (!linea && (!st.importe || st.importe <= 0)) faltan.push('importe');
+      if (!linea && !st.fecha) faltan.push('fecha de pago');
       if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
       if (faltan.length) { $('#g-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
-      const final = { id: st.id, rendicion: st.rendicion, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto()).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado };
-      await guardar('gastos', final); aviso('Gasto guardado'); volver({ pago: st.pago });
+      // Dónde queda: los consumos del resumen no se mueven; el efectivo va a la rendición del período; la tarjeta, a Gastos sin rendir.
+      let destino = st.rendicion;
+      if (!linea && (!r || r.deResumen)) destino = st.pago === 'Efectivo' ? ((await rendicionDelPeriodo(st.fecha)) || {}).id || null : null;
+      const final = { id: st.id, rendicion: destino, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto() || st.concepto).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado, resumen: st.resumen || null, ticket: st.ticket || null, revisar: false, dudoso: false };
+      await guardar('gastos', final);
+      const rDest = destino && destino !== vista.rid ? await uno('rendiciones', destino) : null;
+      aviso(linea ? 'Gasto guardado' : rDest ? `Gasto guardado en ${rDest.destino}` : !destino ? 'Gasto guardado en Gastos sin rendir' : 'Gasto guardado');
+      volver({ pago: st.pago });
     });
   };
   pintarForm();
+}
+
+// ---------- Resumen de la tarjeta (ICBC Visa Business, PDF de texto) ----------
+// Reconoce los dos diseños de resumen conocidos. Toma solo los consumos de la tarjeta del usuario.
+const MES3 = { ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, set: 9, oct: 10, nov: 11, dic: 12 };
+const isoDe = (d, m, a) => `20${String(a).padStart(2, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const centavosResumen = s => Math.round(parseFloat(s.replace(/\./g, '').replace(',', '.')) * 100);
+
+// Arma las líneas de texto del PDF agrupando los fragmentos que están a la misma altura.
+async function lineasPdf(bytes) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
+  const lineas = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const tc = await (await pdf.getPage(p)).getTextContent();
+    const items = tc.items.filter(i => i.str && i.str.trim()).map(i => ({ x: i.transform[4], y: i.transform[5], s: i.str }));
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    let actual = null;
+    for (const it of items) {
+      if (actual && Math.abs(actual.y - it.y) <= 2.5) {
+        // Algunos resúmenes dibujan el mismo texto dos veces en el mismo lugar: se toma una sola.
+        if (!actual.items.some(o => o.s === it.s && Math.abs(o.x - it.x) < 1.5)) actual.items.push(it);
+      } else { actual = { y: it.y, items: [it] }; lineas.push(actual); }
+    }
+  }
+  return lineas.map(l => l.items.sort((a, b) => a.x - b.x).map(i => i.s).join(' ').replace(/\s+/g, ' ').trim());
+}
+
+function leerResumen(lineas, tarjeta) {
+  if (!lineas.length) throw new Error('El PDF no tiene texto. Usá el resumen que manda el banco, no una foto ni un escaneo.');
+  const txt = lineas.join('\n');
+  const F = '(\\d{1,2})\\s+([A-Za-z]{3})[A-Za-z]*\\.?\\s+(\\d{2})(?!\\d)';
+  const fecha = re => { const m = txt.match(re); if (!m) return null; const mes = MES3[m[2].toLowerCase()]; return mes ? isoDe(+m[1], mes, +m[3]) : null; };
+  const vencimiento = fecha(new RegExp('VENCIMIENTO(?: ACTUAL)?\\s+' + F));
+  const cierre = fecha(new RegExp('CIERRE ACTUAL\\s+' + F)) || fecha(new RegExp('(?<!PROXIMO\\s*)\\bCIERRE\\s+' + F));
+  const cierreAnterior = fecha(new RegExp('CIERRE ANTERIOR\\s+' + F)) || fecha(new RegExp('Cierre Ant\\.?:?\\s*' + F));
+  // Diseño 1: "05.10.26 891835* DETALLE 62.400,00"   Diseño 2: "26 Octubre 31 146762 * DETALLE 190.002,06" (año y mes solo en la primera del mes)
+  const re1 = /^(\d{2})\.(\d{2})\.(\d{2})\s+(\d{6})\s*([*K])\s+(.+?)\s+([\d.]+,\d{2})(-?)$/;
+  const re2 = /^(?:(\d{2})\s+([A-Za-z]{3})[A-Za-z]*\.?\s+)?(\d{1,2})\s+(\d{6})\s*([*K])\s+(.+?)\s+([\d.]+,\d{2})(-?)$/;
+  const reTotal = /tarjeta\s+(\d{4})\s+total consumos de\s+(.+?)\s+([\d.]+,\d{2})/i;
+  const tarjetas = []; let bloque = [], mesAnio = null, m;
+  for (const l of lineas) {
+    if ((m = l.match(re1))) { bloque.push({ fecha: isoDe(+m[1], +m[2], +m[3]), comp: m[4], detalle: m[6].trim(), importe: centavosResumen(m[7]) * (m[8] ? -1 : 1) }); continue; }
+    if ((m = l.match(re2))) {
+      if (m[1]) mesAnio = [+m[1], MES3[m[2].toLowerCase()]];
+      if (mesAnio && mesAnio[1]) bloque.push({ fecha: isoDe(+m[3], mesAnio[1], mesAnio[0]), comp: m[4], detalle: m[6].trim(), importe: centavosResumen(m[7]) * (m[8] ? -1 : 1) });
+      continue;
+    }
+    // El total de cada tarjeta cierra el bloque de consumos que viene antes.
+    if ((m = l.match(reTotal))) { tarjetas.push({ numero: m[1], titular: m[2].trim(), total: centavosResumen(m[3]), consumos: bloque }); bloque = []; }
+  }
+  if (!tarjetas.length || !vencimiento || !cierre) throw new Error('No reconozco este PDF como un resumen de la tarjeta ICBC Visa Business.');
+  const t = tarjetas.find(x => x.numero === tarjeta);
+  if (!t) throw new Error(`El resumen no tiene consumos de la tarjeta terminada en ${tarjeta}. Tarjetas que aparecen: ${tarjetas.map(x => x.numero).join(', ')}. Revisá los 4 números en Mis datos.`);
+  const suma = t.consumos.reduce((a, c) => a + c.importe, 0);
+  t.consumos.forEach((c, i) => { c.n = i; });
+  return { vencimiento, cierre, cierreAnterior, tarjeta: t.numero, titular: t.titular, consumos: t.consumos, total: t.total, cuadra: suma === t.total };
+}
+
+// ---------- Cargar el resumen y armar la rendición ----------
+const dias = iso => Math.round(Date.parse(iso + 'T12:00:00Z') / 864e5);
+const diaSiguiente = iso => new Date(Date.parse(iso + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
+const enPeriodo = (fecha, r) => fecha <= r.cierre && (!r.cierreAnterior || fecha > r.cierreAnterior);
+const conceptoComida = (tipo, p) => `${tipo} ${p} ${p === 1 ? 'persona' : 'personas'}`;
+async function rendicionDelPeriodo(fecha) { return (await todos('rendiciones')).find(r => r.deResumen && !r.enviada && enPeriodo(fecha, r)) || null; }
+function mostrarEspera(msg) {
+  const f = document.createElement('div'); f.className = 'modal-fondo';
+  f.innerHTML = `<div class="modal" role="status"><p>${esc(msg)}</p></div>`; document.body.appendChild(f);
+  return () => f.remove();
+}
+
+async function cargarResumen(e) {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const listo = mostrarEspera('Leyendo el resumen…');
+  try {
+    const res = leerResumen(await lineasPdf(await f.arrayBuffer()), CONFIG.tarjeta);
+    const ya = (await todos('rendiciones')).find(r => r.deResumen && r.cierre === res.cierre && r.tarjeta === res.tarjeta);
+    listo();
+    if (ya) return avisoModal(`Este resumen ya está cargado en "${ya.destino}".`, 'Resumen ya cargado');
+    ir('resumen', {}, { res });
+  } catch (err) { listo(); console.error(err); avisoModal(err.message, 'No se pudo leer el resumen'); }
+}
+
+// Une cada consumo con un ticket de Gastos sin rendir: importe parecido (hasta 15 %) y fecha cercana (hasta 4 días).
+// Primero los pares más parecidos. Las propinas no se unen: van como gasto aparte.
+function emparejar(consumos, tickets) {
+  const cand = [];
+  for (const c of consumos) {
+    if (c.importe <= 0 || /PROPINA/i.test(c.detalle)) continue;
+    for (const t of tickets) {
+      const dd = Math.abs(dias(c.fecha) - dias(t.fecha)), di = Math.abs(c.importe - t.importe) / c.importe;
+      if (dd <= 4 && di <= 0.15) cand.push({ c, t, p: di * 100 + dd * 2 });
+    }
+  }
+  cand.sort((a, b) => a.p - b.p);
+  const pares = new Map(), usados = new Set();
+  for (const x of cand) if (!pares.has(x.c.n) && !usados.has(x.t.id)) { pares.set(x.c.n, x.t); usados.add(x.t.id); }
+  return pares;
+}
+async function planificar(res) {
+  const gs = await todos('gastos');
+  // Un ticket posterior al cierre no puede estar en este resumen; uno anterior al período sí (hay consumos que entran tarde).
+  const desde = res.cierreAnterior ? dias(res.cierreAnterior) - 60 : -Infinity, hasta = dias(res.cierre) + 1;
+  const tickets = gs.filter(g => !g.rendicion && g.pago === 'Tarjeta' && dias(g.fecha) > desde && dias(g.fecha) <= hasta);
+  const pares = emparejar(res.consumos, tickets);
+  const usados = new Set([...pares.values()].map(t => t.id));
+  return {
+    pares,
+    quedan: gs.filter(g => !g.rendicion && g.pago === 'Tarjeta' && !usados.has(g.id)),
+    efectivo: gs.filter(g => !g.rendicion && g.pago === 'Efectivo' && enPeriodo(g.fecha, res))
+  };
+}
+// Tipo sugerido para un consumo sin ticket, por el nombre del comercio. Queda en gris para revisar.
+function sugerirTipo(c, consumos, pares) {
+  const d = c.detalle.toUpperCase();
+  if (d.includes('PROPINA')) {
+    // La propina va al mismo rubro que la comida del mismo comercio y día.
+    const lugar = d.replace(/PROPINA\*?/g, '').replace(/MERPAGO\*?/g, '').trim().slice(0, 6);
+    const comida = consumos.find(o => o !== c && o.fecha === c.fecha && !/PROPINA/i.test(o.detalle) && o.detalle.toUpperCase().replace(/MERPAGO\*?/g, '').trim().startsWith(lugar));
+    const t = comida && pares.get(comida.n);
+    if (t && COMIDAS.includes(t.tipo)) return { tipo: t.tipo, personas: t.personas || 1, concepto: conceptoComida(t.tipo, t.personas || 1), nota: 'propina' };
+    return { tipo: '', concepto: 'Propina' };
+  }
+  if (d.includes('TIENDA')) return { tipo: '', concepto: c.detalle };
+  const reglas = [[/YPF|COMBUST|SHELL|AXION|PUMA ENERG|GNC/, 'Combustible'], [/HOTEL|HOSTERIA|HOSTAL|POSADA|APART|HOSTEL/, 'Hotel'],
+    [/AEROLINEAS|FLYBONDI|JETSMART|LATAM|AIRLINES/, 'Pasaje'], [/AVIS|BUDGET|HERTZ|LOCALIZA|EUROPCAR/, 'Alquiler de vehículo'],
+    [/PEAJE|AUSOL|AUBASA/, 'Peaje'], [/TAXI|REMIS|CABIFY|UBER|DIDI/, 'Remís o taxi']];
+  for (const [re, tipo] of reglas) if (re.test(d)) return { tipo, concepto: tipo === 'Hotel' ? 'Hotel, 1 persona, 1 noche' : tipo };
+  return { tipo: '', concepto: c.detalle };
+}
+async function crearRendicion(res, plan, destino) {
+  const r = { id: id(), destino, vencimiento: res.vencimiento, cierre: res.cierre, cierreAnterior: res.cierreAnterior, tarjeta: res.tarjeta, totalResumen: res.total, deResumen: true, creada: Date.now() };
+  await guardar('rendiciones', r);
+  const base = Date.now();
+  for (const c of res.consumos) {
+    const resumen = { fecha: c.fecha, importe: c.importe, detalle: c.detalle, comp: c.comp, n: c.n };
+    const t = plan.pares.get(c.n);
+    // Si el ticket no coincide exacto (fecha o importe), la unión queda para que la confirmes.
+    if (t) await guardar('gastos', { ...t, rendicion: r.id, ticket: { fecha: t.fecha, importe: t.importe }, fecha: c.fecha, importe: c.importe, resumen, revisar: false, dudoso: t.fecha !== c.fecha || t.importe !== c.importe });
+    else {
+      const s = sugerirTipo(c, res.consumos, plan.pares);
+      await guardar('gastos', { id: id(), rendicion: r.id, pago: 'Tarjeta', tipo: s.tipo, personas: s.personas || 1, noches: null, concepto: s.concepto, nota: s.nota || '', importe: c.importe, fecha: c.fecha, archivo: null, todasPaginas: true, creado: base + c.n, resumen, ticket: null, revisar: true });
+    }
+  }
+  for (const g of plan.efectivo) await guardar('gastos', { ...g, rendicion: r.id });
+  await kvSet('ultima', r.id);
+  return r;
+}
+
+async function vResumen() {
+  const res = vista.res; if (!res) return volver();
+  const plan = await planificar(res);
+  const suma = res.consumos.reduce((a, c) => a + c.importe, 0);
+  const conTicket = plan.pares.size, sinTicket = res.consumos.length - conTicket;
+  $('#app').innerHTML = encabezado({ titulo: 'Resumen de la tarjeta', sub: `Tarjeta terminada en ${res.tarjeta}`, atras: true }) + `
+  <main>
+    <div class="tarjeta" style="display:flex;flex-direction:column;gap:6px">
+      <div class="fila-dato"><span>Vencimiento</span><b>${fCorta(res.vencimiento)}</b></div>
+      <div class="fila-dato"><span>Cierre</span><b>${fCorta(res.cierre)}</b></div>
+      ${res.cierreAnterior ? `<div class="fila-dato"><span>Período</span><b>${fCorta(diaSiguiente(res.cierreAnterior))} al ${fCorta(res.cierre)}</b></div>` : ''}
+    </div>
+    ${res.cuadra
+      ? `<div class="ok">✓ Tus ${res.consumos.length} consumos suman $ ${pesos(suma)}, igual que el total de tu tarjeta en el resumen.</div>`
+      : `<div class="aviso">Tus consumos suman $ ${pesos(suma)} y el total de tu tarjeta en el resumen es $ ${pesos(res.total)}. Puede faltar algún consumo: revisalo antes de enviar.</div>`}
+    <section><h2>Qué va a pasar</h2>
+      <ul class="plan">
+        <li><b>${conTicket}</b> ${conTicket === 1 ? 'consumo se une' : 'consumos se unen'} con tickets que ya cargaste.</li>
+        <li><b>${sinTicket}</b> ${sinTicket === 1 ? 'consumo queda' : 'consumos quedan'} sin comprobante, para que los completes.</li>
+        ${plan.quedan.length ? `<li><b>${plan.quedan.length}</b> ${plan.quedan.length === 1 ? 'ticket con tarjeta no aparece' : 'tickets con tarjeta no aparecen'} en este resumen: ${plan.quedan.length === 1 ? 'sigue' : 'siguen'} en Gastos sin rendir.</li>` : ''}
+        <li><b>${plan.efectivo.length}</b> ${plan.efectivo.length === 1 ? 'gasto en efectivo del período pasa' : 'gastos en efectivo del período pasan'} a esta rendición.</li>
+      </ul>
+    </section>
+    <label class="campo"><span>Nombre de la rendición <span class="req">*</span></span><input id="rs-nombre" class="sugerido" value="${esc(nombreSugerido(res.vencimiento))}"></label>
+    <div class="nota" id="rs-nota">En gris, el nombre que sugiere la app. Podés cambiarlo.</div>
+    <div class="err" id="rs-err"></div>
+    <button class="btn" id="rs-crear">Crear rendición</button>
+  </main>`;
+  conectar('#atras', 'click', () => volver());
+  conectar('#rs-nombre', 'input', e => { e.target.classList.remove('sugerido'); $('#rs-nota').textContent = 'Va en "Destino" de la planilla y en el nombre de los PDF.'; });
+  conectar('#rs-crear', 'click', async () => {
+    const nombre = $('#rs-nombre').value.trim(); if (!nombre) { $('#rs-err').textContent = 'Falta el nombre de la rendición.'; return; }
+    $('#rs-crear').disabled = true;
+    const r = await crearRendicion(res, await planificar(res), nombre);
+    aviso('Rendición creada'); cambiar('rendicion', { rid: r.id, pago: 'Tarjeta' });
+  });
+}
+
+// Elegir, para un consumo del resumen, un ticket de Gastos sin rendir.
+async function vElegir() {
+  const linea = await uno('gastos', vista.gid); if (!linea || !linea.resumen) return volver();
+  const cerca = t => Math.abs(dias(t.fecha) - dias(linea.fecha)) + Math.abs(t.importe - linea.importe) / Math.max(linea.importe, 1) * 20;
+  const tickets = (await todos('gastos')).filter(g => !g.rendicion && g.pago === 'Tarjeta').sort((a, b) => cerca(a) - cerca(b));
+  $('#app').innerHTML = encabezado({ titulo: 'Elegir comprobante', sub: `${fCorta(linea.fecha)} · ${linea.resumen.detalle} · $ ${pesos(linea.importe)}`, atras: true }) + `
+  <main>
+    <div class="nota">Gastos con tarjeta que todavía no están en ninguna rendición. Primero, los más parecidos a este consumo.</div>
+    ${tickets.length ? `<ul class="lista">${tickets.map(g => itemGasto(g)).join('')}</ul>` : '<div class="vacio">No hay gastos con tarjeta sin rendir.</div>'}
+  </main>`;
+  conectar('#atras', 'click', () => volver());
+  document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', async () => {
+    const t = tickets.find(x => x.id === b.dataset.g);
+    await guardar('gastos', { ...linea, tipo: t.tipo, personas: t.personas, noches: t.noches, concepto: t.concepto, nota: t.nota, archivo: t.archivo, todasPaginas: t.todasPaginas, ticket: { fecha: t.fecha, importe: t.importe }, revisar: false, dudoso: false });
+    await borrar('gastos', t.id); aviso('Comprobante asignado'); volver();
+  }));
 }
 
 // ---------- Cerrar rendición y generar PDF ----------
@@ -420,10 +703,14 @@ async function vCerrar() {
   const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
   const t = ordenar(gs.filter(g => g.pago === 'Tarjeta')), e = ordenar(gs.filter(g => g.pago === 'Efectivo'));
   const sum = l => l.reduce((a, x) => a + x.importe, 0);
+  const deRes = !!r.deResumen, rev = gs.filter(g => g.revisar || g.dudoso).length;
   $('#app').innerHTML = encabezado({ titulo: 'Cerrar rendición', sub: r.destino, atras: true }) + `
   <main>
-    <div class="aviso">En esta versión los importes son los que cargaste. La comparación automática con el resumen de la tarjeta llega en la próxima versión: antes de seguir, revisá que coincidan con el resumen.</div>
-    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="c-vto" type="date" value="${r.vencimiento || ''}"></label>
+    ${deRes
+      ? controlTotal(sum(t), r.totalResumen) + (rev ? `<div class="aviso"><b>${rev === 1 ? 'Hay 1 gasto para revisar' : `Hay ${rev} gastos para revisar`}</b> (en gris). Conviene revisarlos antes de enviar.</div>` : '')
+        + `<div class="tarjeta"><div class="fila-dato"><span>Vencimiento de la tarjeta</span><b>${fCorta(r.vencimiento)}</b></div></div>`
+      : `<div class="aviso">En esta rendición los importes son los que cargaste: revisá que coincidan con el resumen de la tarjeta.</div>
+    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="c-vto" type="date" value="${r.vencimiento || ''}"></label>`}
     <div class="grid2">
       <div class="tarjeta"><div class="nota" style="font-weight:600">Tarjeta · ${t.length} gastos</div>${montoGrande(sum(t))}</div>
       <div class="tarjeta"><div class="nota" style="font-weight:600">Efectivo · ${e.length} gastos</div>${montoGrande(sum(e))}</div>
@@ -434,7 +721,7 @@ async function vCerrar() {
   </main>`;
   conectar('#atras', 'click', () => volver());
   conectar('#c-generar', 'click', async () => {
-    const vto = $('#c-vto').value;
+    const vto = deRes ? r.vencimiento : $('#c-vto').value;
     if (!vto) { $('#c-err').textContent = 'Completá el vencimiento de la tarjeta.'; return; }
     r.vencimiento = vto; await guardar('rendiciones', r);
     const b = $('#c-generar'); b.disabled = true; b.textContent = 'Armando los PDF…';
@@ -713,14 +1000,12 @@ async function pdfAImagenes(bytes, todas) {
   const params = new URLSearchParams(location.search);
   if (params.get('compartido')) {
     history.replaceState(null, '', location.pathname);
-    const ultima = await kvGet('ultima');
-    if (ultima && CONFIG && await uno('rendiciones', ultima)) {
+    if (CONFIG) {
       const b = (await kvGet('bandeja')) || []; const f = b.shift(); await kvSet('bandeja', b);
       if (f) {
-        // Arma el camino Inicio > Rendición > Gasto, para que Atrás vuelva paso a paso.
-        history.replaceState(estado('inicio', {}, 0), ''); history.pushState(estado('rendicion', { rid: ultima, pago: 'Tarjeta' }, 1), '');
-        pila[0] = 'inicio'; pila[1] = 'rendicion';
-        return ir('gasto', { rid: ultima }, { compartido: f });
+        // Arma el camino Inicio > Gasto, para que Atrás vuelva a Inicio.
+        history.replaceState(estado('inicio', {}, 0), ''); pila[0] = 'inicio';
+        return ir('gasto', {}, { compartido: f });
       }
     }
   }
