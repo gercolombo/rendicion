@@ -1,4 +1,4 @@
-/* Rendición de gastos — prototipo v9
+/* Rendición de gastos — prototipo v12
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
@@ -122,6 +122,49 @@ function sonCopias(d) {
   return ps.slice(1).every(p => { const sz = p.getSize(); return Math.abs(largo(p) - l0) / l0 < 0.03 && Math.abs(sz.width - s0.width) < 1 && Math.abs(sz.height - s0.height) < 1; });
 }
 
+// ---------- Calendario propio: la semana empieza el domingo ----------
+// El calendario del celular sigue la configuración del teléfono; este es igual en todos.
+const DIAS_CORTOS = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+const ICONO_CAL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+const fLarga = iso => iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '';
+function campoFecha(idCampo, valor) {
+  return `<input type="hidden" id="${idCampo}" value="${esc(valor || '')}"><button type="button" class="fecha-btn" data-fecha="${idCampo}"><span>${valor ? fLarga(valor) : 'Elegir fecha'}</span>${ICONO_CAL}</button>`;
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-fecha]'); if (b) { e.preventDefault(); abrirCalendario(b.dataset.fecha); } });
+function abrirCalendario(idCampo) {
+  const campo = document.getElementById(idCampo); if (!campo) return;
+  const elegida = campo.value || '';
+  let [a, m] = (elegida || hoy()).split('-').map(Number);
+  const f = document.createElement('div'); f.className = 'modal-fondo';
+  document.body.appendChild(f);
+  abrirCapa(() => f.remove()); // Atrás cierra el calendario
+  const elegir = iso => {
+    campo.value = iso;
+    const t = document.querySelector(`[data-fecha="${idCampo}"] span`); if (t) t.textContent = fLarga(iso);
+    campo.dispatchEvent(new Event('input', { bubbles: true })); campo.dispatchEvent(new Event('change', { bubbles: true }));
+    cerrarCapa();
+  };
+  const pintarCal = () => {
+    const vacias = new Date(a, m - 1, 1).getDay(); // 0 = domingo
+    const dias = new Date(a, m, 0).getDate(), h = hoy();
+    const celdas = Array.from({ length: vacias }, () => '<span></span>');
+    for (let d = 1; d <= dias; d++) {
+      const iso = `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      celdas.push(`<button type="button" class="dia${iso === elegida ? ' si' : ''}${iso === h ? ' hoy' : ''}" data-dia="${iso}" aria-label="${d} de ${MESES[m - 1]} de ${a}"${iso === elegida ? ' aria-pressed="true"' : ''}>${d}</button>`);
+    }
+    f.innerHTML = `<div class="modal cal" role="dialog" aria-modal="true" aria-label="Elegir fecha">
+      <div class="cal-top"><button type="button" class="cal-nav" data-mov="-1" aria-label="Mes anterior">‹</button><b>${MESES[m - 1]} ${a}</b><button type="button" class="cal-nav" data-mov="1" aria-label="Mes siguiente">›</button></div>
+      <div class="cal-grid">${DIAS_CORTOS.map(d => `<span class="cal-dsem">${d}</span>`).join('')}${celdas.join('')}</div>
+      <div class="grid2"><button type="button" class="btn sec chico" data-cal="cancelar">Cancelar</button><button type="button" class="btn sec chico" data-cal="hoy">Hoy</button></div></div>`;
+    f.querySelectorAll('[data-mov]').forEach(b => b.addEventListener('click', () => { m += +b.dataset.mov; if (m < 1) { m = 12; a--; } if (m > 12) { m = 1; a++; } pintarCal(); }));
+    f.querySelectorAll('[data-dia]').forEach(b => b.addEventListener('click', () => elegir(b.dataset.dia)));
+    f.querySelector('[data-cal="hoy"]').addEventListener('click', () => elegir(hoy()));
+    f.querySelector('[data-cal="cancelar"]').addEventListener('click', () => cerrarCapa());
+  };
+  pintarCal();
+  f.addEventListener('click', e => { if (e.target === f) cerrarCapa(); });
+}
+
 // ---------- Estado y navegación ----------
 let CONFIG = null;
 let vista = { nombre: 'inicio' };
@@ -168,7 +211,7 @@ function abrirCapa(cerrar) { capa = cerrar; history.pushState({ ...history.state
 function cerrarCapa() { if (capa) history.back(); }
 
 async function pintar() {
-  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, resumen: vResumen, elegir: vElegir, asignar: vAsignar, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
+  const f = { inicio: vInicio, datos: vDatos, nueva: vNueva, editar: vNueva, instalar: vInstalar, resumen: vResumen, elegir: vElegir, asignar: vAsignar, rendicion: vRendicion, gasto: vGasto, cerrar: vCerrar, listo: vListo }[vista.nombre];
   await f();
 }
 
@@ -266,7 +309,7 @@ async function vNueva() {
   $('#app').innerHTML = encabezado({ titulo: r ? 'Editar rendición' : 'Nueva rendición', sub: CONFIG.nombre, atras: true }) + `
   <main>
     <div class="nota"><span class="req">*</span> Obligatorio</div>
-    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="n-vto" type="date" value="${r ? esc(r.vencimiento) : ''}"></label>
+    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span>${campoFecha('n-vto', r ? r.vencimiento : '')}</label>
     <label class="campo"><span>Nombre de la rendición <span class="req">*</span></span><input id="n-dest" value="${r ? esc(r.destino) : ''}" placeholder="Ej.: Rendición octubre 2026"></label>
     <div class="nota" id="n-sug">Va en "Destino" de la planilla y en el nombre de los PDF.</div>
     <button class="btn" id="n-crear" disabled>${r ? 'Guardar cambios' : 'Crear rendición'}</button>
@@ -478,8 +521,8 @@ async function vGasto() {
              ${st.revisar || partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
         ${linea ? (st.ticket ? `<div class="nota">En la planilla van la fecha y el importe del resumen. Estos son los de tu ticket, por si los cargaste mal:</div>
         <label class="campo">Importe de tu ticket ($)<input id="g-timp" class="monto" inputmode="decimal" value="${pesos(st.ticket.importe)}"></label>
-        <label class="campo">Fecha de tu ticket<input id="g-tfecha" type="date" value="${st.ticket.fecha}"></label>` : '') : `<label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
-        <label class="campo"><span>Fecha de pago <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
+        <label class="campo">Fecha de tu ticket${campoFecha('g-tfecha', st.ticket.fecha)}</label>` : '') : `<label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
+        <label class="campo"><span>Fecha de pago <span class="req">*</span></span>${campoFecha('g-fecha', st.fecha)}</label>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Forma de pago</span>
           <div class="segm"><button data-pago="Tarjeta" class="${st.pago === 'Tarjeta' ? 'si' : ''}">Tarjeta</button><button data-pago="Efectivo" class="${st.pago === 'Efectivo' ? 'si' : ''}">Efectivo</button></div>
           ${notaPago() ? `<div class="nota">${notaPago()}</div>` : ''}</div>`}
@@ -795,7 +838,7 @@ async function vCerrar() {
       ? controlTotal(sum(t), r.totalResumen) + (rev ? `<div class="aviso"><b>${rev === 1 ? 'Hay 1 gasto para revisar' : `Hay ${rev} gastos para revisar`}</b> (en gris). Conviene revisarlos antes de enviar.</div>` : '')
         + `<div class="tarjeta"><div class="fila-dato"><span>Vencimiento de la tarjeta</span><b>${fCorta(r.vencimiento)}</b></div></div>`
       : `<div class="aviso">En esta rendición los importes son los que cargaste: revisá que coincidan con el resumen de la tarjeta.</div>
-    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span><input id="c-vto" type="date" value="${r.vencimiento || ''}"></label>`}
+    <label class="campo"><span>Vencimiento de la tarjeta <span class="req">*</span></span>${campoFecha('c-vto', r.vencimiento || '')}</label>`}
     <div class="grid2">
       <div class="tarjeta"><div class="nota" style="font-weight:600">Tarjeta · ${t.length} gastos</div>${montoGrande(sum(t))}</div>
       <div class="tarjeta"><div class="nota" style="font-weight:600">Efectivo · ${e.length} gastos</div>${montoGrande(sum(e))}</div>
@@ -1071,6 +1114,48 @@ async function pdfAImagenes(bytes, todas) {
   return salida;
 }
 
+// ---------- Instalar la app ----------
+// Si la app se abre en el navegador (por ejemplo, desde el enlace del manual), ofrece instalarla.
+// Android/Chrome avisa cuándo se puede instalar: se guarda ese aviso para usarlo con el botón. En iPhone no existe: se muestran los pasos.
+let avisoInstalar = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); avisoInstalar = e; if (vista.nombre === 'instalar') { vista.esperando = false; pintar(); } });
+window.addEventListener('appinstalled', () => { avisoInstalar = null; if (vista.nombre === 'instalar') { vista.instalada = true; pintar(); } });
+const esApp = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const esIphone = () => /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const ICONO_COMPARTIR_IOS = '<svg width="20" height="24" viewBox="0 0 20 24" fill="none" stroke="#0A84FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Compartir" role="img"><path d="M10 2v13M5.5 6.5 10 2l4.5 4.5"/><path d="M6.5 10H4a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 4 22h12a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 16 10h-2.5"/></svg>';
+async function vInstalar() {
+  const listo = `<div class="ok">✓ Listo, la app quedó instalada. Abrila desde el ícono naranja <b>Rendición</b> en la pantalla de inicio de tu celular.</div>`;
+  const iphone = `<p class="inst-txt">En iPhone se instala desde Safari, en 3 pasos:</p>
+    <ol class="inst-pasos">
+      <li>Tocá el botón <b>Compartir</b> ${ICONO_COMPARTIR_IOS} (abajo en el centro, o arriba a la derecha en iPad).</li>
+      <li>Bajá un poco y elegí <b>Agregar a inicio</b>.</li>
+      <li>Tocá <b>Agregar</b>. Después abrila desde el ícono naranja <b>Rendición</b>.</li>
+    </ol>
+    <div class="nota">Si no ves el botón Compartir, abrí este enlace en Safari.</div>`;
+  const android = `<p class="inst-txt">Instalala desde el menú de Chrome:</p>
+    <ol class="inst-pasos">
+      <li>Si se abrió dentro de WhatsApp, tocá los tres puntos <b>⋮</b> y elegí <b>Abrir en Chrome</b>.</li>
+      <li>En Chrome, tocá los tres puntos <b>⋮</b> arriba a la derecha.</li>
+      <li>Elegí <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>, y confirmá con <b>Instalar</b>.</li>
+    </ol>
+    <div class="nota">Si el menú dice <b>Abrir app</b>, ya la tenés instalada: abrila desde el ícono naranja <b>Rendición</b>.</div>`;
+  const boton = `<p class="inst-txt">Tocá el botón para instalarla en tu celular. Tarda unos segundos.</p><button class="btn" id="in-instalar">Instalar la app</button>`;
+  $('#app').innerHTML = `<header class="top"><div class="fila"><span></span><div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"></div></div><h1>Instalá la app</h1><div class="sub">Rendición de gastos</div></header>
+  <main>
+    <div class="inst"><img src="icon-192.png" alt="Ícono de la app" class="inst-ico">
+      ${vista.instalada ? listo : esIphone() ? iphone : avisoInstalar ? boton : vista.esperando ? '<p class="inst-txt">Preparando la instalación…</p>' : android}
+    </div>
+    <button class="enlace" id="in-seguir" style="align-self:center">Usarla sin instalar</button>
+  </main>`;
+  conectar('#in-instalar', 'click', async () => {
+    const e = avisoInstalar; if (!e) return;
+    e.prompt();
+    const { outcome } = await e.userChoice;
+    if (outcome === 'accepted') { avisoInstalar = null; vista.instalada = true; pintar(); }
+  });
+  conectar('#in-seguir', 'click', () => cambiar(CONFIG ? 'inicio' : 'datos'));
+}
+
 // ---------- Arranque ----------
 (async function iniciar() {
   DB = await abrirDB();
@@ -1093,6 +1178,12 @@ async function pdfAImagenes(bytes, todas) {
         return ir('asignar');
       }
     }
+  }
+  // Abierta en el navegador (no instalada): primero, la pantalla para instalarla.
+  if (!esApp()) {
+    cambiar('instalar', { esperando: !avisoInstalar && !esIphone() });
+    if (!avisoInstalar) setTimeout(() => { if (vista.nombre === 'instalar' && vista.esperando) { vista.esperando = false; pintar(); } }, 3000);
+    return;
   }
   $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
   setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 2500);

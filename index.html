@@ -75,6 +75,22 @@
   .preview.pdf .etq { position: absolute; left: 8px; bottom: 8px; background: rgba(27,31,36,.82); color: #fff; font-size: 12px; font-weight: 600; padding: 4px 8px; border-radius: 6px; }
   .op-arch { display: flex; align-items: center; justify-content: center; text-align: center; cursor: pointer; }
   .caja-revisar { display: flex; flex-direction: column; gap: 6px; }
+  .fecha-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 48px; padding: 0 12px; border: 1px solid var(--borde); border-radius: 10px; background: #fff; font: inherit; font-size: 16px; font-weight: 400; color: var(--texto); cursor: pointer; text-align: left; }
+  .fecha-btn svg { color: var(--suave); }
+  .modal.cal { display: flex; flex-direction: column; gap: 12px; }
+  .cal-top { display: flex; align-items: center; justify-content: space-between; }
+  .cal-top b { font-size: 17px; text-transform: capitalize; }
+  .cal-nav { width: 44px; height: 44px; border: 1px solid var(--borde); border-radius: 10px; background: #fff; color: var(--texto); font-size: 24px; line-height: 1; cursor: pointer; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+  .cal-dsem { font-size: 12px; font-weight: 700; color: var(--suave); padding: 4px 0; }
+  .dia { height: 40px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-size: 15px; color: var(--texto); cursor: pointer; }
+  .dia.hoy { box-shadow: inset 0 0 0 1.5px var(--gris); }
+  .dia.si { background: var(--gris); color: #fff; font-weight: 700; }
+  .inst { display: flex; flex-direction: column; align-items: stretch; gap: 14px; background: #fff; border: 1px solid #E1E4E9; border-radius: 16px; padding: 20px 16px; }
+  .inst-ico { width: 96px; height: 96px; border-radius: 22px; align-self: center; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+  .inst-txt { margin: 0; font-size: 16px; text-align: center; }
+  .inst-pasos { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; font-size: 15px; line-height: 1.45; }
+  .inst-pasos svg { vertical-align: -5px; }
   .caja-revisar ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
   .firma { height: 110px; border-radius: 12px; background: #fff; border: 1px dashed #A9B0BA; display: flex; align-items: center; justify-content: center; color: var(--suave); font-size: 14px; overflow: hidden; }
   .firma img { max-height: 100px; max-width: 90%; }
