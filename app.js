@@ -72,6 +72,17 @@ function encabezado({ titulo, sub = '', atras = null, ajustes = false }) {
     <div class="logo"><img src="logo.jpg" alt="ACSA Mining"></div></div>
     <h1>${esc(titulo)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</header>`;
 }
+function confirmar(mensaje, { titulo = 'Advertencia', ok = 'Sí, continuar', cancelar = 'Cancelar' } = {}) {
+  return new Promise(res => {
+    const f = document.createElement('div'); f.className = 'modal-fondo';
+    f.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="m-t" aria-describedby="m-d"><h3 id="m-t">${esc(titulo)}</h3><p id="m-d">${esc(mensaje)}</p>
+      <div class="grid2">${cancelar ? `<button class="btn sec chico" data-r="0">${esc(cancelar)}</button>` : ''}<button class="btn chico" data-r="1" ${cancelar ? '' : 'style="grid-column:1 / -1"'}>${esc(ok)}</button></div></div>`;
+    document.body.appendChild(f);
+    f.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => { f.remove(); res(b.dataset.r === '1'); }));
+    f.querySelector('[data-r="1"]').focus();
+  });
+}
+const avisoModal = (mensaje, titulo = 'Aviso') => confirmar(mensaje, { titulo, ok: 'Entendido', cancelar: null });
 function conectar(sel, ev, fn) { const el = $(sel); if (el) el.addEventListener(ev, fn); }
 
 // Comprime una imagen a JPEG (máx. 1600 px) para que los PDF no pesen tanto.
@@ -88,11 +99,22 @@ async function prepararArchivo(file) {
   const esPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
   if (esPdf) {
     const bytes = await file.arrayBuffer();
-    let paginas = 1;
-    try { paginas = (await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true })).getPageCount(); } catch (e) { /* se informa al generar */ }
-    return { tipo: 'pdf', blob: new Blob([bytes], { type: 'application/pdf' }), nombre: file.name || 'comprobante.pdf', paginas };
+    let paginas = 1, copias = false;
+    try {
+      const d = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+      paginas = d.getPageCount(); copias = sonCopias(d);
+    } catch (e) { /* se informa al generar */ }
+    return { tipo: 'pdf', blob: new Blob([bytes], { type: 'application/pdf' }), nombre: file.name || 'comprobante.pdf', paginas, copias };
   }
   return { tipo: 'img', blob: await comprimirImagen(file), nombre: file.name || 'foto.jpg', paginas: 1 };
+}
+
+// Detecta facturas con original, duplicado y triplicado: páginas del mismo tamaño y contenido casi idéntico.
+function sonCopias(d) {
+  const ps = d.getPages(); if (ps.length < 2 || ps.length > 4) return false;
+  const largo = p => { const c = p.node.Contents(); if (!c) return 0; const arr = c instanceof PDFLib.PDFArray ? c.asArray() : [c]; let n = 0; for (const r of arr) { const st = d.context.lookup(r); n += st && st.contents ? st.contents.length : 0; } return n; };
+  const l0 = largo(ps[0]), s0 = ps[0].getSize(); if (!l0) return false;
+  return ps.slice(1).every(p => { const sz = p.getSize(); return Math.abs(largo(p) - l0) / l0 < 0.03 && Math.abs(sz.width - s0.width) < 1 && Math.abs(sz.height - s0.height) < 1; });
 }
 
 // ---------- Estado ----------
@@ -118,8 +140,10 @@ async function vDatos() {
       <label class="campo"><span>Últimos 4 números de tu tarjeta <span class="req">*</span></span><input id="d-tarjeta" inputmode="numeric" maxlength="4" value="${esc(c.tarjeta || '')}" style="width:120px;letter-spacing:.15em"></label>
     </section>
     <section><h2>Envío de la rendición</h2>
-      <label class="campo"><span>Nombre de quien recibe <span class="req">*</span></span><input id="d-dest" value="${esc(c.destinatario || 'Marcelo')}"></label>
-      <label class="campo"><span>Correo de quien recibe <span class="req">*</span></span><input id="d-mail" type="email" inputmode="email" value="${esc(c.correo || '')}"></label>
+      <label class="campo"><span>Saludo del correo <span class="req">*</span></span><input id="d-saludo" value="${esc(c.saludo || (c.destinatario ? 'Hola ' + c.destinatario : 'Hola Marcelo'))}"></label>
+      <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Correos de quienes reciben <span class="req">*</span></span>
+        <div id="d-mails" style="display:flex;flex-direction:column;gap:8px"></div>
+        <button class="btn sec chico" id="d-mas-mail">+ Agregar otro correo</button></div>
     </section>
     <section><h2>Firma <span class="req">*</span></h2>
       <div class="nota">Guardá en el celular la imagen de tu firma (PNG o JPG) y elegila acá.</div>
@@ -138,6 +162,14 @@ async function vDatos() {
   </main>`;
   let firma = c.firma || null;
   if (firma) $('#d-firma-img').src = URL.createObjectURL(firma);
+  const mails = (c.correos || (c.correo ? [c.correo] : [])).slice(); if (!mails.length) mails.push('');
+  const pintarMails = () => {
+    $('#d-mails').innerHTML = mails.map((m, i) => `<div style="display:flex;gap:8px"><input type="email" inputmode="email" data-mail="${i}" value="${esc(m)}" placeholder="nombre@empresa.com" aria-label="Correo ${i + 1}" style="flex:1 1 auto;min-width:0">${mails.length > 1 ? `<button class="op" data-quitar="${i}" aria-label="Quitar correo ${i + 1}" style="flex:0 0 48px">✕</button>` : ''}</div>`).join('');
+    document.querySelectorAll('[data-mail]').forEach(el => el.addEventListener('input', () => { mails[+el.dataset.mail] = el.value.trim(); }));
+    document.querySelectorAll('[data-quitar]').forEach(b => b.addEventListener('click', () => { mails.splice(+b.dataset.quitar, 1); pintarMails(); }));
+  };
+  pintarMails();
+  conectar('#d-mas-mail', 'click', () => { mails.push(''); pintarMails(); const l = document.querySelectorAll('[data-mail]'); l[l.length - 1].focus(); });
   conectar('#d-tarjeta', 'input', e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); });
   const tomarFirma = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -149,10 +181,10 @@ async function vDatos() {
   conectar('#d-export', 'click', exportar);
   conectar('#d-import', 'change', importar);
   conectar('#d-guardar', 'click', async () => {
-    const n = { nombre: $('#d-nombre').value.trim(), tarjeta: $('#d-tarjeta').value.trim(), destinatario: $('#d-dest').value.trim(), correo: $('#d-mail').value.trim(), firma };
+    const n = { nombre: $('#d-nombre').value.trim(), tarjeta: $('#d-tarjeta').value.trim(), saludo: $('#d-saludo').value.trim(), correos: mails.map(m => m.trim()).filter(Boolean), firma };
     const faltan = [];
     if (!n.nombre) faltan.push('nombre'); if (!/^\d{4}$/.test(n.tarjeta)) faltan.push('4 números de la tarjeta');
-    if (!n.destinatario) faltan.push('nombre de quien recibe'); if (!/^\S+@\S+\.\S+$/.test(n.correo)) faltan.push('correo válido'); if (!n.firma) faltan.push('firma');
+    if (!n.saludo) faltan.push('saludo'); if (!n.correos.length || !n.correos.every(m => /^\S+@\S+\.\S+$/.test(m))) faltan.push('correos válidos'); if (!n.firma) faltan.push('firma');
     if (faltan.length) { $('#d-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
     await kvSet('config', n); CONFIG = n; aviso('Datos guardados'); ir('inicio');
   });
@@ -237,7 +269,7 @@ async function vRendicion() {
   });
   conectar('#r-cerrar', 'click', () => ir('cerrar', { rid: r.id }));
   conectar('#r-borrar', 'click', async () => {
-    if (!confirm('¿Borrar esta rendición y todos sus gastos? No se puede deshacer.')) return;
+    if (!await confirmar('¿Borrar esta rendición y todos sus gastos? No se puede deshacer.', { ok: 'Borrar' })) return;
     for (const g of gs) await borrar('gastos', g.id);
     await borrar('rendiciones', r.id); aviso('Rendición borrada'); ir('inicio');
   });
@@ -247,17 +279,22 @@ async function vRendicion() {
 async function vGasto() {
   const editando = vista.gid ? await uno('gastos', vista.gid) : null;
   const g = editando || { id: id(), rendicion: vista.rid, tipo: '', personas: 1, concepto: '', importe: null, fecha: hoy(), pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
-  const st = { ...g, conceptoManual: !!editando, mas: false };
-  if (vista.compartido) st.archivo = await prepararArchivo(new File([vista.compartido.blob], vista.compartido.nombre, { type: vista.compartido.tipo }));
+  const st = { noches: null, ...g, conceptoManual: !!editando, mas: false };
+  if (vista.compartido) { st.archivo = await prepararArchivo(new File([vista.compartido.blob], vista.compartido.nombre, { type: vista.compartido.tipo })); st.todasPaginas = !st.archivo.copias; }
   const r = await uno('rendiciones', vista.rid);
 
-  const armarConcepto = () => {
-    if (!st.tipo) return '';
+  // Devuelve partes del concepto: las confirmadas en negro y las sugeridas (no elegidas) en gris.
+  const partesConcepto = () => {
+    if (!st.tipo) return [];
     const p = st.personas + (st.personas === 1 ? ' persona' : ' personas');
-    if (st.tipo === 'Hotel') return `Hotel, ${p}, 1 noche`;
-    if (COMIDAS.includes(st.tipo)) return `${st.tipo} ${p}`;
-    return st.tipo;
+    if (st.tipo === 'Hotel') {
+      const n = st.noches || 1;
+      return [[`Hotel, ${p}, `, false], [n + (n === 1 ? ' noche' : ' noches'), !st.noches]];
+    }
+    if (COMIDAS.includes(st.tipo)) return [[`${st.tipo} ${p}`, false]];
+    return [[st.tipo, false]];
   };
+  const armarConcepto = () => partesConcepto().map(x => x[0]).join('');
 
   const pintarForm = () => {
     const lista = st.mas ? TIPOS_TOP.concat(TIPOS_RESTO) : (st.tipo && !TIPOS_TOP.includes(st.tipo) ? TIPOS_TOP.concat([st.tipo]) : TIPOS_TOP);
@@ -265,7 +302,7 @@ async function vGasto() {
     <main>
       <section><h2>1 · Comprobante</h2>
         <div class="preview" id="g-prev">${st.archivo ? (st.archivo.tipo === 'pdf' ? `PDF cargado: ${esc(st.archivo.nombre)}<br>${st.archivo.paginas} página(s)` : '<img alt="Foto del comprobante">') : (st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}</div>
-        ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="segm"><button data-pg="1" class="${st.todasPaginas ? 'si' : ''}">Todas las páginas</button><button data-pg="0" class="${st.todasPaginas ? '' : 'si'}">Solo la primera</button></div><div class="nota">Si son copias (original, duplicado, triplicado), elegí "Solo la primera".</div>` : ''}
+        ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="nota">${st.archivo.copias ? `Las ${st.archivo.paginas} páginas parecen copias (original, duplicado…): se incluye solo la primera.` : `Se incluyen las ${st.archivo.paginas} páginas.`} <button class="enlace" id="g-pg">${st.todasPaginas ? 'Incluir solo la primera' : 'Incluir todas'}</button></div>` : ''}
         <div class="grid3">
           <label class="op" style="display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer">Sacar foto<input type="file" accept="image/*" capture="environment" id="g-cam" class="oculto"></label>
           <label class="op" style="display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer">PDF o captura<input type="file" accept="image/*,application/pdf,.pdf" id="g-arch" class="oculto"></label>
@@ -278,7 +315,14 @@ async function vGasto() {
       <section><h2>3 · Datos</h2>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Personas</span>
           <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${st.personas === n ? 'si' : ''}" data-n="${n}" aria-pressed="${st.personas === n}">${n}</button>`).join('')}</div></div>
-        <label class="campo">Concepto<input id="g-conc" value="${esc(st.conceptoManual ? st.concepto : armarConcepto())}"></label>
+        ${st.tipo === 'Hotel' ? `<div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Noches</span>
+          <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${st.noches === n ? 'si' : ''}" data-no="${n}" aria-pressed="${st.noches === n}">${n}</button>`).join('')}</div></div>` : ''}
+        ${st.conceptoManual
+          ? `<label class="campo">Concepto<input id="g-conc" value="${esc(st.concepto)}"></label>`
+          : `<div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Concepto</span>
+             <div class="concepto">${partesConcepto().length ? partesConcepto().map(([t, sug]) => `<span class="${sug ? 'sug' : ''}">${esc(t)}</span>`).join('') : '<span class="sug">Elegí el tipo de gasto</span>'}
+             <button class="enlace" id="g-editar">Editar</button></div>
+             ${partesConcepto().some(x => x[1]) ? '<div class="nota">En gris, lo que la app supone y todavía no confirmaste.</div>' : ''}</div>`}
         <label class="campo"><span>Importe ($) <span class="req">*</span></span><input id="g-imp" class="monto" inputmode="decimal" value="${st.importe != null ? pesos(st.importe) : ''}" placeholder="0,00"></label>
         <label class="campo"><span>Fecha <span class="req">*</span></span><input id="g-fecha" type="date" value="${st.fecha}"></label>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Forma de pago</span>
@@ -291,29 +335,31 @@ async function vGasto() {
       <div class="nota" style="text-align:center">Funciona sin señal. Los datos quedan en tu celular.</div>
     </main>`;
     if (st.archivo && st.archivo.tipo === 'img') $('#g-prev img').src = URL.createObjectURL(st.archivo.blob);
-    const leer = () => { st.concepto = $('#g-conc').value; st.nota = $('#g-nota').value; st.fecha = $('#g-fecha').value; const c = centavos($('#g-imp').value); st.importe = c; };
-    const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = true; pintarForm(); };
+    const leer = () => { if ($('#g-conc')) st.concepto = $('#g-conc').value; st.nota = $('#g-nota').value; st.fecha = $('#g-fecha').value; const c = centavos($('#g-imp').value); st.importe = c; };
+    const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm(); };
     conectar('#g-cam', 'change', tomar); conectar('#g-arch', 'change', tomar);
     conectar('#g-sin', 'click', () => { leer(); st.archivo = null; st.sinComprobante = true; pintarForm(); });
-    document.querySelectorAll('[data-pg]').forEach(b => b.addEventListener('click', () => { leer(); st.todasPaginas = b.dataset.pg === '1'; pintarForm(); }));
+    conectar('#g-pg', 'click', () => { leer(); st.todasPaginas = !st.todasPaginas; pintarForm(); });
     document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { leer(); st.tipo = b.dataset.t; st.mas = false; if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm(); }));
     conectar('#g-mas', 'click', () => { leer(); st.mas = !st.mas; pintarForm(); });
     document.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', () => { leer(); st.personas = +b.dataset.n; if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm(); }));
     document.querySelectorAll('[data-pago]').forEach(b => b.addEventListener('click', () => { leer(); st.pago = b.dataset.pago; pintarForm(); }));
     conectar('#g-conc', 'input', () => { st.conceptoManual = true; });
+    conectar('#g-editar', 'click', () => { leer(); st.concepto = armarConcepto(); st.conceptoManual = true; pintarForm(); setTimeout(() => $('#g-conc') && $('#g-conc').focus(), 50); });
+    document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); st.noches = +b.dataset.no; pintarForm(); }));
     conectar('#g-imp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
     conectar('#g-imp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
     conectar('#atras', 'click', () => ir('rendicion', { rid: vista.rid, pago: st.pago }));
-    conectar('#g-borrar', 'click', async () => { if (!confirm('¿Eliminar este gasto?')) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); ir('rendicion', { rid: vista.rid, pago: st.pago }); });
+    conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); ir('rendicion', { rid: vista.rid, pago: st.pago }); });
     conectar('#g-guardar', 'click', async () => {
       leer();
       const faltan = [];
-      if (!st.tipo && !st.concepto.trim()) faltan.push('tipo de gasto');
+      if (!st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto');
       if (!st.importe || st.importe <= 0) faltan.push('importe');
       if (!st.fecha) faltan.push('fecha');
       if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
       if (faltan.length) { $('#g-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
-      const final = { id: st.id, rendicion: st.rendicion, tipo: st.tipo, personas: st.personas, concepto: (st.concepto || armarConcepto()).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado };
+      const final = { id: st.id, rendicion: st.rendicion, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto()).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado };
       await guardar('gastos', final); aviso('Gasto guardado'); ir('rendicion', { rid: vista.rid, pago: st.pago });
     });
   };
@@ -363,10 +409,10 @@ const limpiarNombre = s => s.replace(/[\\/:*?"<>|\n\r]+/g, ' ').replace(/\s+/g, 
 async function vListo() {
   const r = await uno('rendiciones', vista.rid);
   const a = vista.archivos;
-  const texto = `Hola ${CONFIG.destinatario}, envío rendición correspondiente al resumen de fecha ${fCorta(r.cierre)}, con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` +
+  const texto = `${CONFIG.saludo || 'Hola ' + (CONFIG.destinatario || '')}, envío rendición correspondiente al resumen de fecha ${fCorta(r.cierre)}, con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` +
     (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '') + `\n\nSaludos,\n${CONFIG.nombre}`;
   const asunto = `Rendición de gastos - ${r.destino}`;
-  const q = `to=${encodeURIComponent(CONFIG.correo)}&subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(texto)}`;
+  const para = (CONFIG.correos || [CONFIG.correo]).filter(Boolean).join(',');
   $('#app').innerHTML = encabezado({ titulo: 'PDF listos', sub: r.destino, atras: true }) + `
   <main>
     <section><h2>1 · Guardá los PDF en el celular</h2>
@@ -375,9 +421,8 @@ async function vListo() {
     </section>
     <section><h2>2 · Mandá el correo</h2>
       <div class="tarjeta" style="white-space:pre-line;font-size:14px">${esc(texto)}</div>
-      <a class="btn" href="ms-outlook://compose?${q}">Abrir en Outlook</a>
-      <a class="btn sec chico" href="mailto:${encodeURIComponent(CONFIG.correo)}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(texto)}">Abrir en otra app de correo</a>
-      <div class="nota">Adjuntá los PDF que guardaste en el paso 1.</div>
+      <a class="btn" href="mailto:${para}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(texto)}">Abrir el correo</a>
+      <div class="nota">Si el celular pregunta con qué app abrirlo, elegí Outlook. Después adjuntá los PDF que guardaste en el paso 1.</div>
     </section>
     <section><h2>3 · Al terminar</h2>
       <button class="btn sec chico" id="l-enviada">Marcar como enviada y borrar las fotos</button>
@@ -387,7 +432,7 @@ async function vListo() {
   conectar('#atras', 'click', () => ir('rendicion', { rid: r.id }));
   document.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', () => descargar(a[+b.dataset.dl])));
   conectar('#l-enviada', 'click', async () => {
-    if (!confirm('¿Borrar las fotos y PDF de los comprobantes de esta rendición? Asegurate de haber enviado el correo.')) return;
+    if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
     const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
     for (const g of gs) { if (g.archivo) { g.archivo = null; g.archivoBorrado = true; await guardar('gastos', g); } }
     r.enviada = true; await guardar('rendiciones', r); aviso('Rendición marcada como enviada'); ir('inicio');
@@ -501,15 +546,43 @@ async function pdfComprobantes(lista) {
       p.drawImage(img, { x: (W - img.width * k) / 2, y: (H - 30 - img.height * k) / 2, width: img.width * k, height: img.height * k });
       etiqueta(p, `Comp. ${n}`);
     } else {
-      const src = await PDFDocument.load(await g.archivo.blob.arrayBuffer(), { ignoreEncryption: true });
-      const idx = g.todasPaginas ? src.getPageIndices() : [0];
-      const paginas = await doc.copyPages(src, idx);
-      paginas.forEach((p, k) => { doc.addPage(p); etiqueta(p, `Comp. ${n}` + (paginas.length > 1 ? `  (${k + 1}/${paginas.length})` : '')); });
+      const bytes = await g.archivo.blob.arrayBuffer();
+      let src = null;
+      try { src = await PDFDocument.load(bytes); } catch (e) { src = null; } // protegido: se dibuja como imagen
+      if (src) {
+        const idx = g.todasPaginas ? src.getPageIndices() : [0];
+        const paginas = await doc.copyPages(src, idx);
+        paginas.forEach((p, k) => { doc.addPage(p); etiqueta(p, `Comp. ${n}` + (paginas.length > 1 ? `  (${k + 1}/${paginas.length})` : '')); });
+      } else {
+        const imgs = await pdfAImagenes(bytes, g.todasPaginas);
+        for (let k = 0; k < imgs.length; k++) {
+          const img = await doc.embedJpg(await imgs[k].arrayBuffer());
+          const W = 595.28, H = 841.89, m = 24, z = Math.min((W - 2 * m) / img.width, (H - 2 * m - 30) / img.height);
+          const p = doc.addPage([W, H]);
+          p.drawImage(img, { x: (W - img.width * z) / 2, y: (H - 30 - img.height * z) / 2, width: img.width * z, height: img.height * z });
+          etiqueta(p, `Comp. ${n}` + (imgs.length > 1 ? `  (${k + 1}/${imgs.length})` : ''));
+        }
+      }
     }
   }
   return new Blob([await doc.save()], { type: 'application/pdf' });
 }
 
+
+// Dibuja las páginas de un PDF protegido como imágenes (pdf.js sabe abrirlos).
+async function pdfAImagenes(bytes, todas) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
+  const total = todas ? pdf.numPages : 1, salida = [];
+  for (let i = 1; i <= total; i++) {
+    const pag = await pdf.getPage(i); const vp = pag.getViewport({ scale: 2 });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    await pag.render({ canvasContext: g, viewport: vp }).promise;
+    salida.push(await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85)));
+  }
+  return salida;
+}
 
 // ---------- Respaldo ----------
 const aBase64 = blob => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
@@ -530,12 +603,12 @@ async function importar(e) {
   try {
     const c = JSON.parse(await f.text());
     if (c.app !== 'rendicion') throw new Error('El archivo no es un respaldo de esta app.');
-    if (!confirm('Se van a agregar las rendiciones del respaldo a las de este celular. ¿Seguir?')) return;
+    if (!await confirmar('Se van a agregar las rendiciones del respaldo a las de este celular.', { ok: 'Importar' })) return;
     if (c.config) { c.config.firma = c.config.firma ? await deBase64(c.config.firma) : null; await kvSet('config', c.config); CONFIG = c.config; }
     for (const r of c.rendiciones || []) await guardar('rendiciones', r);
     for (const g of c.gastos || []) { if (g.archivo) g.archivo.blob = await deBase64(g.archivo.blob); await guardar('gastos', g); }
     aviso('Respaldo importado'); ir('inicio');
-  } catch (err) { alert('No se pudo importar: ' + err.message); }
+  } catch (err) { await avisoModal('No se pudo importar: ' + err.message); }
 }
 
 // ---------- Arranque ----------
@@ -543,7 +616,12 @@ async function importar(e) {
   DB = await abrirDB();
   CONFIG = (await kvGet('config')) || null;
   if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch (e) { } }
-  if ('serviceWorker' in navigator) { try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); } }
+  if ('serviceWorker' in navigator) {
+    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); }
+    // Al llegar una versión nueva, recarga una vez para usarla.
+    let recargada = false;
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargada) { recargada = true; location.reload(); } });
+  }
   const params = new URLSearchParams(location.search);
   if (params.get('compartido')) {
     history.replaceState(null, '', location.pathname);
@@ -556,5 +634,6 @@ async function importar(e) {
   // Recordatorio de respaldo si hay gastos y pasaron más de 14 días.
   const ult = await kvGet('ultimoRespaldo'); const hay = (await todos('gastos')).length;
   if (hay && (!ult || Date.now() - ult > 14 * 864e5)) setTimeout(() => aviso('Hace tiempo que no exportás una copia de respaldo (Mis datos).'), 800);
-  ir(CONFIG ? 'inicio' : 'datos');
+  $('#app').innerHTML = `<div class="portada"><img src="logo.jpg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
+  setTimeout(() => ir(CONFIG ? 'inicio' : 'datos'), 2000);
 })();
