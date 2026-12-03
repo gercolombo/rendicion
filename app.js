@@ -1,9 +1,10 @@
-/* Rendición de gastos — prototipo v13
+/* Rendición de gastos — prototipo v14
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '13'; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
+const VERSION_APP = '14';
+const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
   'Alquiler de vehículo', 'Peaje', 'Mantenimiento del vehículo', 'Propina', 'Regalo empresarial', 'Otros'];
@@ -101,7 +102,17 @@ async function comprimirImagen(file, max = 1600, calidad = 0.75) {
   g.drawImage(bmp, 0, 0, c.width, c.height);
   return new Promise(res => c.toBlob(res, 'image/jpeg', calidad));
 }
+// Huella (SHA-256) de un archivo: igual huella = mismo archivo.
+async function huellaDe(blob) {
+  try { const h = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+  catch (e) { return null; }
+}
 async function prepararArchivo(file) {
+  const a = await prepararArchivoSinHuella(file);
+  a.huella = await huellaDe(file); // del archivo tal como llegó, antes de achicar la foto
+  return a;
+}
+async function prepararArchivoSinHuella(file) {
   const esPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
   if (esPdf) {
     const bytes = await file.arrayBuffer();
@@ -275,7 +286,7 @@ async function vInicio() {
       <button class="btn" id="i-gasto">+ Cargar gasto</button>
       <label class="btn sec" style="cursor:pointer">Cargar resumen<input type="file" accept="application/pdf,.pdf" id="i-resumen" class="oculto"></label>
     </div>
-    <section><h2>Rendiciones</h2>
+    <section><h2 class="h2-inicio">Rendiciones</h2>
       ${rs.length ? `<ul class="lista">${rs.map(r => {
         const g = gs.filter(x => x.rendicion === r.id);
         const tot = g.reduce((a, x) => a + x.importe, 0), rev = g.filter(x => x.revisar || x.dudoso).length;
@@ -283,7 +294,7 @@ async function vInicio() {
       }).join('')}</ul>` : '<div class="vacio">Todavía no tenés rendiciones. Se crean al cargar el resumen de la tarjeta.</div>'}
       <button class="enlace" id="i-nueva" style="align-self:flex-start">Crear una rendición sin resumen</button>
     </section>
-    <section class="abajo"><h2>Gastos sin rendir${sinRendir.length ? ` (${sinRendir.length})` : ''}</h2>
+    <section class="abajo"><h2 class="h2-inicio">Gastos sin rendir${sinRendir.length ? ` (${sinRendir.length})` : ''}</h2>
       ${sinRendir.length ? `<ul class="lista">${sinRendir.map(g => itemGasto(g)).join('')}</ul>` : '<div class="vacio">No tenés gastos sin rendir.</div>'}
       <div class="nota">Los gastos con tarjeta esperan acá hasta que cargues el resumen. Los de efectivo pasan solos a la rendición del período.</div>
     </section>
@@ -422,15 +433,20 @@ async function miniaturaPdf(blob, ancho = 700) {
   await pag.render({ canvasContext: g, viewport: vp }).promise;
   const url = c.toDataURL('image/jpeg', 0.85); MINIATURAS.set(blob, url); return url;
 }
+// La misma foto usa siempre la misma dirección: al redibujar el formulario no se recarga ni hace saltar la pantalla.
+const URLS_FOTO = new WeakMap();
+const urlFoto = blob => { if (!URLS_FOTO.has(blob)) URLS_FOTO.set(blob, URL.createObjectURL(blob)); return URLS_FOTO.get(blob); };
 function vistaPrevia(archivo, textoVacio) {
   if (!archivo) return `<div class="preview" id="g-prev">${esc(textoVacio)}</div>`;
-  if (archivo.tipo === 'img') return '<div class="preview" id="g-prev"><img alt="Foto del comprobante"></div>';
-  return `<button class="preview pdf" id="g-prev" aria-label="Ver el PDF completo"><span class="cargando">Armando la vista previa…</span><span class="etq">PDF · ${archivo.paginas} ${archivo.paginas === 1 ? 'página' : 'páginas'} · tocá para verlo</span></button>`;
+  if (archivo.tipo === 'img') return `<div class="preview foto" id="g-prev"><img alt="Foto del comprobante" src="${urlFoto(archivo.blob)}"></div>`;
+  const mini = MINIATURAS.get(archivo.blob);
+  return `<button class="preview pdf" id="g-prev" aria-label="Ver el PDF completo">${mini ? `<img class="mini" alt="Primera página del PDF" src="${mini}">` : '<span class="cargando">Armando la vista previa…</span>'}<span class="etq">PDF · ${archivo.paginas} ${archivo.paginas === 1 ? 'página' : 'páginas'} · tocá para verlo</span></button>`;
 }
 function mostrarPrevia(archivo) {
   const caja = $('#g-prev'); if (!caja || !archivo) return;
-  if (archivo.tipo === 'img') { caja.querySelector('img').src = URL.createObjectURL(archivo.blob); return; }
+  if (archivo.tipo === 'img') return;
   caja.addEventListener('click', () => verPdf({ nombre: archivo.nombre, blob: archivo.blob }));
+  if (!caja.querySelector('.cargando')) return; // la miniatura ya estaba hecha
   miniaturaPdf(archivo.blob).then(url => {
     if (!caja.isConnected) return;
     const img = document.createElement('img'); img.className = 'mini'; img.alt = 'Primera página del PDF'; img.src = url;
@@ -459,9 +475,14 @@ function avisoReemplazo(tipo, tomar) {
 async function vGasto() {
   const editando = vista.gid ? await uno('gastos', vista.gid) : null;
   if (vista.gid && !editando) return volver();
-  const g = editando || { id: id(), rendicion: vista.rid || null, tipo: '', personas: 1, concepto: '', importe: null, fecha: hoy(), pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
+  const g = editando || { id: id(), rendicion: vista.rid || null, tipo: '', personas: 1, concepto: '', importe: null, fecha: '', pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
   // Lo que la app completó sola (revisar) se puede rearmar al elegir el tipo; lo que escribiste vos, no.
   const st = { noches: null, ...g, conceptoManual: !!editando && !g.revisar, mas: false };
+  // Gasto elegido de "Gastos sin rendir" para este consumo, todavía sin guardar.
+  const elegido = vista.elegido && st.resumen ? await uno('gastos', vista.elegido) : null;
+  if (elegido && !elegido.rendicion) {
+    Object.assign(st, { tipo: elegido.tipo, personas: elegido.personas, noches: elegido.noches, concepto: elegido.concepto, nota: elegido.nota, archivo: elegido.archivo, todasPaginas: elegido.todasPaginas, ticket: { fecha: elegido.fecha, importe: elegido.importe }, conceptoManual: true, ticketElegido: elegido.id, revisar: false, dudoso: false });
+  }
   if (vista.compartido) { st.archivo = await prepararArchivo(new File([vista.compartido.blob], vista.compartido.nombre, { type: vista.compartido.tipo })); st.todasPaginas = !st.archivo.copias; }
   const r = st.rendicion ? await uno('rendiciones', st.rendicion) : null;
   const linea = st.resumen || null; // consumo del resumen de la tarjeta: fecha e importe fijos
@@ -508,10 +529,12 @@ async function vGasto() {
       ${linea ? `<div class="tarjeta" style="display:flex;flex-direction:column;gap:6px">
         <div class="nota" style="font-weight:600;color:var(--sub)">Del resumen de la tarjeta</div>
         <div class="fila-dato"><span>${fCorta(linea.fecha)} · ${esc(linea.detalle)}</span><b>$ ${pesos(linea.importe)}</b></div>
-        ${st.ticket ? `<div class="nota">Unido a tu gasto del ${fCorta(st.ticket.fecha)} por $ ${pesos(st.ticket.importe)}.</div>
+        ${st.ticketElegido ? `<div class="pendiente">Elegiste tu gasto del ${fCorta(st.ticket.fecha)} por $ ${pesos(st.ticket.importe)}. Se une al tocar <b>Guardar gasto</b>; si volvés atrás, no se une.</div>`
+          : st.devolver ? `<div class="pendiente">Al tocar <b>Guardar gasto</b>, tu gasto del ${fCorta(st.devolver.fecha)} por $ ${pesos(st.devolver.importe)} vuelve a Gastos sin rendir. Si volvés atrás, sigue unido.</div>`
+          : st.ticket ? `<div class="nota">Unido a tu gasto del ${fCorta(st.ticket.fecha)} por $ ${pesos(st.ticket.importe)}.</div>
         <button class="btn sec chico" id="g-separar">Desvincular: devolver a Gastos sin rendir</button>` : ''}
       </div>` : ''}
-      ${problemas.length ? `<div class="aviso caja-revisar"><b>Para revisar</b><ul>${problemas.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      ${problemas.length && !st.ticketElegido && !st.devolver ? `<div class="aviso caja-revisar"><b>Para revisar</b><ul>${problemas.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         ${editando.dudoso ? '<div>En la planilla van la fecha y el importe del resumen. Si cargaste mal tu ticket, corregilo en "3 · Datos". Si el ticket no es de este consumo, tocá "Desvincular".</div>' : ''}
         <div>Cuando esté bien, tocá <b>Guardar gasto</b> y deja de figurar para revisar.</div></div>` : ''}
       <section><h2>1 · Comprobante</h2>
@@ -589,21 +612,22 @@ async function vGasto() {
     conectar('#g-timp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
     conectar('#atras', 'click', () => volver());
     conectar('#g-elegir', 'click', () => ir('elegir', { gid: st.id }));
+    // Desvincular queda pendiente: se aplica al tocar "Guardar gasto"; si volvés atrás, sigue unido.
     conectar('#g-separar', 'click', async () => {
-      if (!await confirmar('Tu gasto vuelve a Gastos sin rendir, con su fecha, importe, tipo y comprobante. Este consumo del resumen queda sin comprobante, para revisar.', { titulo: 'Desvincular', ok: 'Desvincular' })) return;
       const actual = await uno('gastos', st.id);
       if (!actual || !actual.ticket) return;
-      await guardar('gastos', { ...aSinRendir(actual, actual.ticket), id: id() });
-      // El consumo vuelve a la sugerencia que sale del resumen, para revisar.
+      leer();
+      st.devolver = { ...aSinRendir(actual, actual.ticket), id: id() };
+      // El consumo vuelve a la sugerencia que sale del resumen.
       const sug = sugerirTipo({ detalle: actual.resumen.detalle, fecha: actual.fecha, n: actual.resumen.n }, [], new Map());
-      await guardar('gastos', { ...actual, tipo: sug.tipo, personas: sug.personas || 1, noches: null, concepto: sug.concepto, nota: sug.nota || '', archivo: null, ticket: null, revisar: true, dudoso: false });
-      aviso('Gasto devuelto a Gastos sin rendir'); cambiar('gasto', { rid: vista.rid, gid: st.id });
+      Object.assign(st, { tipo: sug.tipo, personas: sug.personas || 1, noches: null, concepto: sug.concepto, nota: sug.nota || '', archivo: null, ticket: null, sinComprobante: false, conceptoManual: false });
+      pintarForm();
     });
     conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); volver({ pago: st.pago }); });
     conectar('#g-guardar', 'click', async () => {
       leer();
       const faltan = [];
-      if (!st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto');
+      if (!st.devolver && !st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto'); // al desvincular, el consumo vuelve a revisar
       if (!linea && (!st.importe || st.importe <= 0)) faltan.push('importe');
       if (!linea && !st.fecha) faltan.push('fecha de pago');
       if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
@@ -612,6 +636,12 @@ async function vGasto() {
       let destino = st.rendicion;
       if (!linea && (!r || r.deResumen)) destino = st.pago === 'Efectivo' ? ((await rendicionDelPeriodo(st.fecha)) || {}).id || null : null;
       const final = { id: st.id, rendicion: destino, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto() || st.concepto).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado, resumen: st.resumen || null, ticket: st.ticket || null, revisar: false, dudoso: false };
+      // ¿Este comprobante ya está cargado en otro gasto? Solo se revisa si cambió el comprobante, el importe o la fecha.
+      const cambio = !editando || st.archivo !== editando.archivo || st.importe !== editando.importe || st.fecha !== editando.fecha || (st.ticket || {}).importe !== (editando.ticket || {}).importe;
+      if (st.archivo && cambio) {
+        const rep = await buscarRepetido(final, st.ticketElegido);
+        if (rep && !await confirmar(`${rep.motivo}: ${rep.otro.concepto || 'Gasto'} · ${fCorta(rep.otro.fecha)} · $\u00A0${pesos(rep.otro.importe)}, en ${rep.donde}. Verificá cuál es el válido antes de seguir, para no rendirlo dos veces.`, { titulo: 'Comprobante repetido', ok: 'Guardar igual', cancelar: 'Revisar' })) return;
+      }
       // Un gasto con tarjeta cargado después del resumen: si coincide con un consumo sin comprobante, ofrece unirlos.
       if (!linea && st.pago === 'Tarjeta' && !destino) {
         const c = await buscarConsumo(final);
@@ -621,10 +651,14 @@ async function vGasto() {
           aviso(`Gasto unido al resumen en ${c.r.destino}`); return volver({ pago: 'Tarjeta' });
         }
       }
+      // Pendientes de un consumo del resumen: desvincular (el gasto vuelve a Gastos sin rendir) o unir el gasto elegido.
+      if (linea && st.devolver) { final.revisar = true; await guardar('gastos', st.devolver); }
       await guardar('gastos', final);
+      if (linea && st.ticketElegido) await borrar('gastos', st.ticketElegido);
       const rDest = destino && destino !== vista.rid ? await uno('rendiciones', destino) : null;
+      if (linea && (st.devolver || st.ticketElegido)) { aviso(st.devolver ? 'Gasto devuelto a Gastos sin rendir' : 'Gasto unido al consumo del resumen'); return volver({ pago: st.pago, elegido: null }); }
       aviso(linea ? 'Gasto guardado' : rDest ? `Gasto guardado en ${rDest.destino}` : !destino ? 'Gasto guardado en Gastos sin rendir' : 'Gasto guardado');
-      volver({ pago: st.pago });
+      volver({ pago: st.pago, elegido: null });
     });
   };
   pintarForm();
@@ -720,9 +754,30 @@ async function vAsignar() {
   }));
 }
 
+// ---------- Comprobante repetido ----------
+// Otro gasto con comprobante que parece el mismo: mismo archivo, o mismo importe y misma fecha.
+async function buscarRepetido(g, excluir = null) {
+  const otros = (await todos('gastos')).filter(o => o.id !== g.id && o.id !== excluir && o.archivo);
+  if (!otros.length) return null;
+  const rs = await todos('rendiciones');
+  const donde = o => o.rendicion ? `"${(rs.find(r => r.id === o.rendicion) || {}).destino || 'otra rendición'}"` : 'Gastos sin rendir';
+  const mia = g.archivo.huella || null, miaGuardada = await huellaDe(g.archivo.blob);
+  for (const o of otros) {
+    if ((mia && o.archivo.huella === mia) || (miaGuardada && await huellaDe(o.archivo.blob) === miaGuardada)) return { otro: o, donde: donde(o), motivo: 'Este mismo archivo ya está cargado en otro gasto' };
+  }
+  const importes = x => [x.importe, x.ticket && x.ticket.importe].filter(v => v != null);
+  const fechas = x => [x.fecha, x.ticket && x.ticket.fecha].filter(Boolean);
+  for (const o of otros) {
+    const mismoImporte = importes(g).some(a => importes(o).includes(a));
+    const fechaCerca = fechas(g).some(a => fechas(o).includes(a));
+    if (mismoImporte && fechaCerca) return { otro: o, donde: donde(o), motivo: 'Ya hay un gasto con comprobante del mismo importe y fecha' };
+  }
+  return null;
+}
+
 // ---------- Cargar el resumen y armar la rendición ----------
 // Consumo sin comprobante (de una rendición del resumen todavía no enviada) que coincide con un ticket nuevo.
-// Mismo criterio que al cargar el resumen: importe hasta 15 % distinto, fecha hasta 4 días, y nunca posterior al cierre.
+// Mismo criterio que al cargar el resumen: misma fecha e importe hasta 15 % distinto.
 async function buscarConsumo(t) {
   const rs = (await todos('rendiciones')).filter(r => r.deResumen && !r.enviada);
   if (!rs.length) return null;
@@ -732,7 +787,7 @@ async function buscarConsumo(t) {
     for (const l of gs) {
       if (l.rendicion !== r.id || !l.resumen || l.archivo || l.ticket || /PROPINA/i.test(l.resumen.detalle) || l.importe <= 0) continue;
       const dd = Math.abs(dias(l.fecha) - dias(t.fecha)), di = Math.abs(l.importe - t.importe) / l.importe;
-      if (dd <= 4 && di <= 0.15) { const p = di * 100 + dd * 2; if (!mejor || p < mejor.p) mejor = { linea: l, r, p }; }
+      if (dd === 0 && di <= 0.15) { const p = di * 100; if (!mejor || p < mejor.p) mejor = { linea: l, r, p }; }
     }
   }
   return mejor;
@@ -760,7 +815,7 @@ async function cargarResumen(e) {
   } catch (err) { listo(); console.error(err); avisoModal(err.message, 'No se pudo leer el resumen'); }
 }
 
-// Une cada consumo con un ticket de Gastos sin rendir: importe parecido (hasta 15 %) y fecha cercana (hasta 4 días).
+// Une cada consumo con un ticket de Gastos sin rendir: misma fecha e importe parecido (hasta 15 %).
 // Primero los pares más parecidos. Las propinas no se unen: van como gasto aparte.
 function emparejar(consumos, tickets) {
   const cand = [];
@@ -768,7 +823,7 @@ function emparejar(consumos, tickets) {
     if (c.importe <= 0 || /PROPINA/i.test(c.detalle)) continue;
     for (const t of tickets) {
       const dd = Math.abs(dias(c.fecha) - dias(t.fecha)), di = Math.abs(c.importe - t.importe) / c.importe;
-      if (dd <= 4 && di <= 0.15) cand.push({ c, t, p: di * 100 + dd * 2 });
+      if (dd === 0 && di <= 0.15) cand.push({ c, t, p: di * 100 });
     }
   }
   cand.sort((a, b) => a.p - b.p);
@@ -876,9 +931,8 @@ async function vElegir() {
   </main>`;
   conectar('#atras', 'click', () => volver());
   document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', async () => {
-    const t = tickets.find(x => x.id === b.dataset.g);
-    await guardar('gastos', { ...linea, tipo: t.tipo, personas: t.personas, noches: t.noches, concepto: t.concepto, nota: t.nota, archivo: t.archivo, todasPaginas: t.todasPaginas, ticket: { fecha: t.fecha, importe: t.importe }, revisar: false, dudoso: false });
-    await borrar('gastos', t.id); aviso('Comprobante asignado'); volver();
+    // Solo se elige: la unión se guarda recién al tocar "Guardar gasto". Si volvés atrás sin guardar, no cambia nada.
+    volver({ elegido: b.dataset.g });
   }));
 }
 
@@ -916,7 +970,7 @@ async function vCerrar() {
         if (!lista.length) continue;
         archivos.push({ etiqueta: `Planilla ${pago === 'TARJETA' ? 'tarjeta' : 'efectivo'}`, nombre: `${pago} - Planilla - ${limpiarNombre(r.destino)}.pdf`, blob: await pdfPlanilla(r, lista) });
         const conArchivo = lista.some(g => g.archivo);
-        if (conArchivo) archivos.push({ etiqueta: `Comprobantes ${pago === 'TARJETA' ? 'tarjeta' : 'efectivo'}`, nombre: `${pago} - Comprobantes - ${limpiarNombre(r.destino)}.pdf`, blob: await pdfComprobantes(lista) });
+        if (conArchivo) archivos.push({ etiqueta: `Comprobantes ${pago === 'TARJETA' ? 'tarjeta' : 'efectivo'}`, nombre: `${pago} - Comprobantes - ${limpiarNombre(r.destino)}.pdf`, blob: await pdfComprobantes(lista, r.destino) });
       }
       ir('listo', { rid: r.id }, { archivos, totT: sum(t), totE: sum(e) });
     } catch (err) {
@@ -939,9 +993,9 @@ async function vListo() {
   if (vista.texto == null) {
     vista.texto = 'Estimados,\n\n' + (vista.totT
       ? `Envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
-      : `Envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}`;
+      : `Envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}\n\n--\n${GENERADO}`;
   }
-  if (vista.asunto == null) vista.asunto = /^rendici[oó]n/i.test(r.destino) ? r.destino : `Rendición de gastos - ${r.destino}`;
+  if (vista.asunto == null) vista.asunto = `${r.destino}, ${CONFIG.nombre}`;
   const adjuntos = a.map(f => new File([f.blob], f.nombre, { type: 'application/pdf' }));
   let compartir = false;
   try { compartir = !!(navigator.canShare && navigator.canShare({ files: adjuntos })); } catch (e) { compartir = false; }
@@ -1114,47 +1168,55 @@ async function pdfPlanilla(r, lista) {
 }
 
 // ---------- PDF: comprobantes numerados ----------
-async function pdfComprobantes(lista) {
+// Una página A4 por comprobante. Arriba de cada página: el nombre de la rendición y, a la derecha y más chico, la leyenda de la app.
+async function pdfComprobantes(lista, titulo) {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
   const doc = await PDFDocument.create();
-  const fb = await doc.embedFont(StandardFonts.HelveticaBold);
-  const etiqueta = (p, s) => {
-    const { width: W, height: H } = p.getSize(); const w = fb.widthOfTextAtSize(s, 11) + 20;
-    p.drawRectangle({ x: W - w - 18, y: H - 34, width: w, height: 22, color: rgb(1, 0.97, 0.8), borderColor: rgb(0.6, 0.55, 0.4), borderWidth: 1 });
-    p.drawText(s, { x: W - w - 8, y: H - 27, size: 11, font: fb, color: rgb(0, 0, 0) });
+  const fb = await doc.embedFont(StandardFonts.HelveticaBold), fr = await doc.embedFont(StandardFonts.Helvetica);
+  const W = 595.28, H = 841.89, M = 24, ARRIBA = 84; // ARRIBA: alto reservado para el encabezado y la etiqueta
+  const nueva = numero => {
+    const p = doc.addPage([W, H]);
+    const tLeyenda = 7.5, anchoLeyenda = fr.widthOfTextAtSize(GENERADO, tLeyenda);
+    let tTitulo = 13; while (tTitulo > 9 && fb.widthOfTextAtSize(titulo, tTitulo) > W - 2 * M - anchoLeyenda - 16) tTitulo -= 0.5;
+    p.drawText(titulo, { x: M, y: H - 34, size: tTitulo, font: fb, color: rgb(0.106, 0.122, 0.141) });
+    p.drawText(GENERADO, { x: W - M - anchoLeyenda, y: H - 33, size: tLeyenda, font: fr, color: rgb(0.42, 0.45, 0.5) });
+    p.drawLine({ start: { x: M, y: H - 44 }, end: { x: W - M, y: H - 44 }, thickness: 1.2, color: rgb(0.875, 0.349, 0.161) }); // naranja ACSA
+    const w = fb.widthOfTextAtSize(numero, 11) + 20;
+    p.drawRectangle({ x: W - M - w, y: H - 74, width: w, height: 22, color: rgb(1, 0.97, 0.8), borderColor: rgb(0.6, 0.55, 0.4), borderWidth: 1 });
+    p.drawText(numero, { x: W - M - w + 10, y: H - 67, size: 11, font: fb, color: rgb(0, 0, 0) });
+    return p;
+  };
+  // Encaja un dibujo (imagen o página de PDF) debajo del encabezado.
+  const ubicar = (ancho, alto) => {
+    const z = Math.min((W - 2 * M) / ancho, (H - ARRIBA - M) / alto);
+    return { x: (W - ancho * z) / 2, y: M + (H - ARRIBA - M - alto * z) / 2, width: ancho * z, height: alto * z };
   };
   for (let i = 0; i < lista.length; i++) {
     const g = lista[i], n = i + 1;
     if (!g.archivo) continue;
     if (g.archivo.tipo === 'img') {
       const img = await doc.embedJpg(await g.archivo.blob.arrayBuffer());
-      const W = 595.28, H = 841.89, m = 36, k = Math.min((W - 2 * m) / img.width, (H - 2 * m - 30) / img.height);
-      const p = doc.addPage([W, H]);
-      p.drawImage(img, { x: (W - img.width * k) / 2, y: (H - 30 - img.height * k) / 2, width: img.width * k, height: img.height * k });
-      etiqueta(p, `Comp. ${n}`);
+      nueva(`Comp. ${n}`).drawImage(img, ubicar(img.width, img.height));
+      continue;
+    }
+    const bytes = await g.archivo.blob.arrayBuffer();
+    let src = null;
+    try { src = await PDFDocument.load(bytes); } catch (e) { src = null; } // protegido: se dibuja como imagen
+    const idx = src ? (g.todasPaginas ? src.getPageIndices() : [0]) : [];
+    // Las páginas giradas también se dibujan como imagen, para que no queden de costado.
+    if (src && idx.every(k => (src.getPage(k).getRotation().angle || 0) % 360 === 0)) {
+      const pags = await doc.embedPages(idx.map(k => src.getPage(k)));
+      pags.forEach((e, k) => nueva(`Comp. ${n}` + (pags.length > 1 ? `  (${k + 1}/${pags.length})` : '')).drawPage(e, ubicar(e.width, e.height)));
     } else {
-      const bytes = await g.archivo.blob.arrayBuffer();
-      let src = null;
-      try { src = await PDFDocument.load(bytes); } catch (e) { src = null; } // protegido: se dibuja como imagen
-      if (src) {
-        const idx = g.todasPaginas ? src.getPageIndices() : [0];
-        const paginas = await doc.copyPages(src, idx);
-        paginas.forEach((p, k) => { doc.addPage(p); etiqueta(p, `Comp. ${n}` + (paginas.length > 1 ? `  (${k + 1}/${paginas.length})` : '')); });
-      } else {
-        const imgs = await pdfAImagenes(bytes, g.todasPaginas);
-        for (let k = 0; k < imgs.length; k++) {
-          const img = await doc.embedJpg(await imgs[k].arrayBuffer());
-          const W = 595.28, H = 841.89, m = 24, z = Math.min((W - 2 * m) / img.width, (H - 2 * m - 30) / img.height);
-          const p = doc.addPage([W, H]);
-          p.drawImage(img, { x: (W - img.width * z) / 2, y: (H - 30 - img.height * z) / 2, width: img.width * z, height: img.height * z });
-          etiqueta(p, `Comp. ${n}` + (imgs.length > 1 ? `  (${k + 1}/${imgs.length})` : ''));
-        }
+      const imgs = await pdfAImagenes(bytes, g.todasPaginas);
+      for (let k = 0; k < imgs.length; k++) {
+        const img = await doc.embedJpg(await imgs[k].arrayBuffer());
+        nueva(`Comp. ${n}` + (imgs.length > 1 ? `  (${k + 1}/${imgs.length})` : '')).drawImage(img, ubicar(img.width, img.height));
       }
     }
   }
   return new Blob([await doc.save()], { type: 'application/pdf' });
 }
-
 
 // Dibuja las páginas de un PDF protegido como imágenes (pdf.js sabe abrirlos).
 async function pdfAImagenes(bytes, todas) {
