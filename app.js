@@ -1,9 +1,9 @@
-/* Rendición de gastos — prototipo v14
+/* Rendición de gastos — prototipo v15
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '14';
+const VERSION_APP = '15';
 const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
@@ -465,10 +465,166 @@ function avisoReemplazo(tipo, tomar) {
     <div class="grid2"><button class="btn sec chico" id="mr-no">Cancelar</button>
       <label class="btn chico" style="cursor:pointer">${TEXTO_REEMP[tipo]}<input type="file" ${ENTRADAS[tipo]} class="oculto" id="mr-arch"></label></div></div>`;
   document.body.appendChild(f);
-  abrirCapa(() => f.remove());
+  let elegido = null;
+  abrirCapa(() => { f.remove(); if (elegido) tomar({ target: { files: [elegido] } }, tipo === 'cam'); });
   f.querySelector('#mr-no').addEventListener('click', () => cerrarCapa());
   f.querySelector('#mr-no').focus();
-  f.querySelector('#mr-arch').addEventListener('change', e => { const archivo = e.target.files[0]; cerrarCapa(); if (archivo) tomar({ target: { files: [archivo] } }); });
+  f.querySelector('#mr-arch').addEventListener('change', e => { elegido = e.target.files[0] || null; cerrarCapa(); });
+}
+
+// ---------- Recortar la foto del ticket ----------
+// Después de sacar la foto se marcan los 4 bordes del ticket y la app la endereza, como el modo escáner de la cámara.
+// Las esquinas arrancan donde la app cree que está el ticket (papel claro sobre un fondo más oscuro); si no acierta, se mueven a mano.
+// Devuelve { blob } (recortada o girada), { original: true } (usar la foto tal cual) o null (cancelada).
+function esquinasCompletas(c) { return [{ x: 0, y: 0 }, { x: c.width, y: 0 }, { x: c.width, y: c.height }, { x: 0, y: c.height }]; }
+// Ordena las esquinas: arriba a la izquierda, arriba a la derecha, abajo a la derecha, abajo a la izquierda.
+function ordenarEsquinas(p) {
+  const cx = p.reduce((a, q) => a + q.x, 0) / 4, cy = p.reduce((a, q) => a + q.y, 0) / 4;
+  const o = [...p].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  let i0 = 0; o.forEach((q, i) => { if (q.x + q.y < o[i0].x + o[i0].y) i0 = i; });
+  return o.slice(i0).concat(o.slice(0, i0));
+}
+// Busca el papel: la zona clara más grande (umbral de Otsu sobre una copia chica de la foto).
+function detectarTicket(src) {
+  const k = 200 / Math.max(src.width, src.height), w = Math.max(8, Math.round(src.width * k)), h = Math.max(8, Math.round(src.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, n = w * h, gris = new Uint8Array(n), hist = new Array(256).fill(0);
+  for (let i = 0; i < n; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0; gris[i] = v; hist[v]++; }
+  let suma = 0; for (let v = 0; v < 256; v++) suma += v * hist[v];
+  let sB = 0, wB = 0, mejor = 0, umbral = 128;
+  for (let v = 0; v < 256; v++) { wB += hist[v]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += v * hist[v]; const m = (sB / wB) - ((suma - sB) / wF), x = wB * wF * m * m; if (x > mejor) { mejor = x; umbral = v; } }
+  const et = new Int32Array(n).fill(-1), cola = new Int32Array(n); let grande = null;
+  for (let i0 = 0; i0 < n; i0++) {
+    if (et[i0] !== -1 || gris[i0] <= umbral) continue;
+    let ini = 0, fin = 0; cola[fin++] = i0; et[i0] = i0;
+    const z = { n: 0, bordes: 0, tl: i0, br: i0, tr: i0, bl: i0 };
+    while (ini < fin) {
+      const i = cola[ini++], x = i % w, y = (i / w) | 0; z.n++;
+      if (x === 0) z.bordes |= 1; if (x === w - 1) z.bordes |= 2; if (y === 0) z.bordes |= 4; if (y === h - 1) z.bordes |= 8;
+      const px = j => [j % w, (j / w) | 0];
+      const [tx, ty] = px(z.tl), [bx, by] = px(z.br), [rx, ry] = px(z.tr), [lx, ly] = px(z.bl);
+      if (x + y < tx + ty) z.tl = i; if (x + y > bx + by) z.br = i; if (x - y > rx - ry) z.tr = i; if (x - y < lx - ly) z.bl = i;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) if (j >= 0 && et[j] === -1 && gris[j] > umbral) { et[j] = i0; cola[fin++] = j; }
+    }
+    if (!grande || z.n > grande.n) grande = z;
+  }
+  // Muy chica o pegada a los 4 bordes (probablemente es el fondo o el ticket ocupa toda la foto): no hay recorte sugerido.
+  if (!grande || grande.n < n * 0.06 || grande.bordes === 15) return null;
+  const pts = [grande.tl, grande.tr, grande.br, grande.bl].map(i => ({ x: (i % w + 0.5) / k, y: (((i / w) | 0) + 0.5) / k }));
+  const cx = pts.reduce((a, q) => a + q.x, 0) / 4, cy = pts.reduce((a, q) => a + q.y, 0) / 4;
+  const area = Math.abs(pts.reduce((a, q, i) => { const r = pts[(i + 1) % 4]; return a + q.x * r.y - r.x * q.y; }, 0)) / 2;
+  if (area < src.width * src.height * 0.05) return null;
+  // Un poco hacia afuera, para no comerse el borde del papel.
+  return pts.map(q => ({ x: Math.min(src.width, Math.max(0, cx + (q.x - cx) * 1.01)), y: Math.min(src.height, Math.max(0, cy + (q.y - cy) * 1.01)) }));
+}
+// Endereza el cuadrilátero marcado a un rectángulo (transformación de perspectiva).
+function enderezar(src, esquinas, max = 1600) {
+  const [a, b, c, d] = ordenarEsquinas(esquinas), dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const W = Math.max(dist(a, b), dist(d, c)), H = Math.max(dist(a, d), dist(b, c)), m = Math.min(1, max / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * m)), h = Math.max(1, Math.round(H * m));
+  // Homografía del rectángulo de salida (w × h) a la foto.
+  const de = [[0, 0], [w, 0], [w, h], [0, h]], a8 = [], b8 = [];
+  [a, b, c, d].forEach((q, i) => { const [x, y] = de[i]; a8.push([x, y, 1, 0, 0, 0, -x * q.x, -y * q.x]); b8.push(q.x); a8.push([0, 0, 0, x, y, 1, -x * q.y, -y * q.y]); b8.push(q.y); });
+  for (let i = 0; i < 8; i++) {
+    let p = i; for (let r = i + 1; r < 8; r++) if (Math.abs(a8[r][i]) > Math.abs(a8[p][i])) p = r;
+    [a8[i], a8[p]] = [a8[p], a8[i]]; [b8[i], b8[p]] = [b8[p], b8[i]];
+    for (let r = 0; r < 8; r++) { if (r === i) continue; const f = a8[r][i] / a8[i][i]; for (let k = i; k < 8; k++) a8[r][k] -= f * a8[i][k]; b8[r] -= f * b8[i]; }
+  }
+  const H8 = b8.map((v, i) => v / a8[i][i]);
+  const sw = src.width, sh = src.height, sd = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const og = out.getContext('2d'), img = og.createImageData(w, h), o = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const X = x + 0.5, Y = y + 0.5, z = H8[6] * X + H8[7] * Y + 1;
+    let u = (H8[0] * X + H8[1] * Y + H8[2]) / z - 0.5, v = (H8[3] * X + H8[4] * Y + H8[5]) / z - 0.5;
+    u = Math.min(sw - 1, Math.max(0, u)); v = Math.min(sh - 1, Math.max(0, v));
+    const x0 = u | 0, y0 = v | 0, x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), fx = u - x0, fy = v - y0;
+    const i00 = (y0 * sw + x0) * 4, i10 = (y0 * sw + x1) * 4, i01 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4, j = (y * w + x) * 4;
+    for (let ch = 0; ch < 3; ch++) o[j + ch] = (sd[i00 + ch] * (1 - fx) + sd[i10 + ch] * fx) * (1 - fy) + (sd[i01 + ch] * (1 - fx) + sd[i11 + ch] * fx) * fy;
+    o[j + 3] = 255;
+  }
+  og.putImageData(img, 0, 0);
+  return out;
+}
+async function recortarFoto(fuente) {
+  const espera = mostrarEspera('Abriendo la foto…');
+  let src;
+  try {
+    const bmp = await createImageBitmap(fuente), k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));
+    src = document.createElement('canvas'); src.width = Math.round(bmp.width * k); src.height = Math.round(bmp.height * k);
+    src.getContext('2d').drawImage(bmp, 0, 0, src.width, src.height); if (bmp.close) bmp.close();
+  } catch (e) { espera(); return { original: true }; }
+  let pts = detectarTicket(src) || esquinasCompletas(src), girada = false;
+  espera();
+  return new Promise(res => {
+    let resultado = null;
+    const f = document.createElement('div'); f.className = 'recorte'; f.setAttribute('role', 'dialog'); f.setAttribute('aria-modal', 'true'); f.setAttribute('aria-label', 'Recortar la foto');
+    f.innerHTML = `<div class="rc-top"><button class="enlace rc-cancelar" id="rc-cancelar">Cancelar</button><span>Mové las 4 esquinas a los bordes del ticket</span></div>
+      <div class="rc-zona" id="rc-zona"><canvas id="rc-img"></canvas><svg id="rc-svg"></svg><canvas class="rc-lupa oculto" id="rc-lupa" width="240" height="240"></canvas></div>
+      <div class="rc-bar"><button class="btn sec chico" id="rc-girar">Girar</button><button class="btn sec chico" id="rc-sin">Usar completa</button><button class="btn chico" id="rc-ok">Recortar</button></div>`;
+    document.body.appendChild(f);
+    const zona = f.querySelector('#rc-zona'), cv = f.querySelector('#rc-img'), svg = f.querySelector('#rc-svg'), lupa = f.querySelector('#rc-lupa');
+    let s = 1, ox = 0, oy = 0, activo = null, ajuste = { x: 0, y: 0 };
+    const PAD = 24, NS = 'http://www.w3.org/2000/svg';
+    const ubicar = () => {
+      const zr = zona.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      s = Math.min((zr.width - PAD * 2) / src.width, (zr.height - PAD * 2) / src.height);
+      ox = (zr.width - src.width * s) / 2; oy = (zr.height - src.height * s) / 2;
+      Object.assign(cv.style, { left: ox + 'px', top: oy + 'px', width: src.width * s + 'px', height: src.height * s + 'px' });
+      cv.width = Math.round(src.width * s * dpr); cv.height = Math.round(src.height * s * dpr);
+      const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, cv.width, cv.height);
+      svg.setAttribute('viewBox', `0 0 ${zr.width} ${zr.height}`); marcar();
+    };
+    const enPantalla = q => ({ x: ox + q.x * s, y: oy + q.y * s });
+    const marcar = () => {
+      const p = ordenarEsquinas(pts).map(enPantalla), r = [enPantalla({ x: 0, y: 0 }), enPantalla({ x: src.width, y: src.height })];
+      const poli = p.map((q, i) => `${i ? 'L' : 'M'}${q.x},${q.y}`).join('') + 'Z';
+      svg.innerHTML = `<path d="M${r[0].x},${r[0].y}H${r[1].x}V${r[1].y}H${r[0].x}Z${poli}" fill="rgba(0,0,0,.5)" fill-rule="evenodd"/>
+        <path d="${poli}" fill="none" stroke="#DF5929" stroke-width="2.5"/>
+        ${pts.map(q => { const e = enPantalla(q); return `<circle cx="${e.x}" cy="${e.y}" r="12" fill="rgba(255,255,255,.9)" stroke="#DF5929" stroke-width="3"/>`; }).join('')}`;
+    };
+    const verLupa = q => {
+      const e = enPantalla(q), zr = zona.getBoundingClientRect(), izq = !(e.x < 150 && e.y < 150);
+      Object.assign(lupa.style, { left: izq ? '10px' : '', right: izq ? '' : '10px' }); lupa.classList.remove('oculto');
+      const g = lupa.getContext('2d'), R = 60 / (s * 2.5);
+      g.fillStyle = '#111'; g.fillRect(0, 0, 240, 240); g.imageSmoothingQuality = 'high';
+      g.drawImage(src, q.x - R, q.y - R, R * 2, R * 2, 0, 0, 240, 240);
+      g.strokeStyle = '#DF5929'; g.lineWidth = 3; g.beginPath(); g.moveTo(120, 90); g.lineTo(120, 150); g.moveTo(90, 120); g.lineTo(150, 120); g.stroke();
+      void zr;
+    };
+    svg.addEventListener('pointerdown', e => {
+      const zr = zona.getBoundingClientRect(), x = e.clientX - zr.left, y = e.clientY - zr.top;
+      let i = -1, dm = 48; pts.forEach((q, j) => { const p = enPantalla(q), dd = Math.hypot(p.x - x, p.y - y); if (dd < dm) { dm = dd; i = j; } });
+      if (i < 0) return;
+      activo = i; const p = enPantalla(pts[i]); ajuste = { x: p.x - x, y: p.y - y };
+      svg.setPointerCapture(e.pointerId); verLupa(pts[i]); e.preventDefault();
+    });
+    svg.addEventListener('pointermove', e => {
+      if (activo == null) return;
+      const zr = zona.getBoundingClientRect();
+      pts[activo] = { x: Math.min(src.width, Math.max(0, (e.clientX - zr.left + ajuste.x - ox) / s)), y: Math.min(src.height, Math.max(0, (e.clientY - zr.top + ajuste.y - oy) / s)) };
+      marcar(); verLupa(pts[activo]);
+    });
+    const soltar = () => { activo = null; lupa.classList.add('oculto'); };
+    svg.addEventListener('pointerup', soltar); svg.addEventListener('pointercancel', soltar);
+    window.addEventListener('resize', ubicar);
+    abrirCapa(() => { window.removeEventListener('resize', ubicar); f.remove(); res(resultado); });
+    f.querySelector('#rc-cancelar').addEventListener('click', () => cerrarCapa());
+    f.querySelector('#rc-girar').addEventListener('click', () => {
+      const r = document.createElement('canvas'); r.width = src.height; r.height = src.width;
+      const g = r.getContext('2d'); g.translate(r.width, 0); g.rotate(Math.PI / 2); g.drawImage(src, 0, 0);
+      pts = pts.map(q => ({ x: src.height - q.y, y: q.x })); src = r; girada = true; ubicar();
+    });
+    const entregar = async esquinas => {
+      const listo = mostrarEspera('Recortando…'); await new Promise(r => setTimeout(r, 30));
+      const c = enderezar(src, esquinas);
+      resultado = { blob: await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8)) }; listo(); cerrarCapa();
+    };
+    f.querySelector('#rc-sin').addEventListener('click', () => { if (girada) return entregar(esquinasCompletas(src)); resultado = { original: true }; cerrarCapa(); });
+    f.querySelector('#rc-ok').addEventListener('click', () => entregar(pts));
+    ubicar();
+  });
 }
 
 // ---------- Cargar / editar gasto ----------
@@ -478,10 +634,12 @@ async function vGasto() {
   const g = editando || { id: id(), rendicion: vista.rid || null, tipo: '', personas: 1, concepto: '', importe: null, fecha: '', pago: vista.pagoInicial || 'Tarjeta', nota: '', archivo: null, todasPaginas: true, creado: Date.now() };
   // Lo que la app completó sola (revisar) se puede rearmar al elegir el tipo; lo que escribiste vos, no.
   const st = { noches: null, ...g, conceptoManual: !!editando && !g.revisar, mas: false };
+  // "Sin comprobante" no viene marcado: hay que elegirlo. Los gastos cargados a mano antes de la v15 sin comprobante ya lo habían elegido.
+  st.sinComprobante = !!g.sinComprobante || (!!editando && !g.archivo && !g.resumen);
   // Gasto elegido de "Gastos sin rendir" para este consumo, todavía sin guardar.
   const elegido = vista.elegido && st.resumen ? await uno('gastos', vista.elegido) : null;
   if (elegido && !elegido.rendicion) {
-    Object.assign(st, { tipo: elegido.tipo, personas: elegido.personas, noches: elegido.noches, concepto: elegido.concepto, nota: elegido.nota, archivo: elegido.archivo, todasPaginas: elegido.todasPaginas, ticket: { fecha: elegido.fecha, importe: elegido.importe }, conceptoManual: true, ticketElegido: elegido.id, revisar: false, dudoso: false });
+    Object.assign(st, { tipo: elegido.tipo, personas: elegido.personas, noches: elegido.noches, concepto: elegido.concepto, nota: elegido.nota, archivo: elegido.archivo, todasPaginas: elegido.todasPaginas, ticket: { fecha: elegido.fecha, importe: elegido.importe }, sinComprobante: !elegido.archivo, conceptoManual: true, ticketElegido: elegido.id, revisar: false, dudoso: false });
   }
   if (vista.compartido) { st.archivo = await prepararArchivo(new File([vista.compartido.blob], vista.compartido.nombre, { type: vista.compartido.tipo })); st.todasPaginas = !st.archivo.copias; }
   const r = st.rendicion ? await uno('rendiciones', st.rendicion) : null;
@@ -516,6 +674,7 @@ async function vGasto() {
     return [[st.tipo, false]];
   };
   const armarConcepto = () => partesConcepto().map(x => x[0]).join('');
+  if ((editando && !g.revisar) || st.ticketElegido) st.conceptoManual = !!(st.concepto || '').trim() && st.concepto.trim() !== armarConcepto();
   const notaPago = () => {
     if (linea) return '';
     if (st.pago === 'Efectivo') return 'Va sola a la rendición del período, según la fecha.';
@@ -538,7 +697,8 @@ async function vGasto() {
         ${editando.dudoso ? '<div>En la planilla van la fecha y el importe del resumen. Si cargaste mal tu ticket, corregilo en "3 · Datos". Si el ticket no es de este consumo, tocá "Desvincular".</div>' : ''}
         <div>Cuando esté bien, tocá <b>Guardar gasto</b> y deja de figurar para revisar.</div></div>` : ''}
       <section><h2>1 · Comprobante</h2>
-        ${vistaPrevia(st.archivo, st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}
+        ${vistaPrevia(st.archivo, st.sinComprobante ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}
+        ${st.archivo && st.archivo.tipo === 'img' ? '<div class="nota"><button class="enlace" id="g-rec">Recortar o girar la foto</button></div>' : ''}
         ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="nota">${st.archivo.copias ? `Las ${st.archivo.paginas} páginas parecen copias (original, duplicado…): se incluye solo la primera.` : `Se incluyen las ${st.archivo.paginas} páginas.`} <button class="enlace" id="g-pg">${st.todasPaginas ? 'Incluir solo la primera' : 'Incluir todas'}</button></div>` : ''}
         <div class="grid2">
           ${st.archivo
@@ -546,7 +706,7 @@ async function vGasto() {
             : `<label class="op op-arch">Sacar foto<input type="file" ${ENTRADAS.cam} id="g-cam" class="oculto"></label>
           <label class="op op-arch">Imagen o captura<input type="file" ${ENTRADAS.img} id="g-img" class="oculto"></label>
           <label class="op op-arch">PDF<input type="file" ${ENTRADAS.pdf} id="g-pdf" class="oculto"></label>`}
-          <button class="op" id="g-sin">Sin comprobante</button>
+          <button class="op ${!st.archivo && st.sinComprobante ? 'si' : ''}" id="g-sin" aria-pressed="${!st.archivo && !!st.sinComprobante}">Sin comprobante</button>
         </div>
         ${linea && !st.archivo && enBolsa ? `<button class="btn sec chico" id="g-elegir">Elegir de Gastos sin rendir (${enBolsa})</button>` : ''}
       </section>
@@ -556,11 +716,12 @@ async function vGasto() {
       </section>
       <section><h2>3 · Datos</h2>
         <div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Personas</span>
-          <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${st.personas === n ? 'si' : ''}" data-n="${n}" aria-pressed="${st.personas === n}">${n}</button>`).join('')}</div></div>
+          <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${!st.conceptoManual && st.personas === n ? 'si' : ''}" data-n="${n}" aria-pressed="${!st.conceptoManual && st.personas === n}">${n}</button>`).join('')}</div></div>
         ${st.tipo === 'Hotel' ? `<div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Noches</span>
-          <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${st.noches === n ? 'si' : ''}" data-no="${n}" aria-pressed="${st.noches === n}">${n}</button>`).join('')}</div></div>` : ''}
+          <div class="grid4">${[1, 2, 3, 4].map(n => `<button class="op ${!st.conceptoManual && st.noches === n ? 'si' : ''}" data-no="${n}" aria-pressed="${!st.conceptoManual && st.noches === n}">${n}</button>`).join('')}</div></div>` : ''}
         ${st.conceptoManual
-          ? `<label class="campo">Concepto<input id="g-conc" value="${esc(st.concepto)}"></label>`
+          ? `<label class="campo">Concepto<input id="g-conc" value="${esc(st.concepto)}"></label>
+             <div class="nota">Concepto escrito a mano. Si tocás un tipo de gasto, personas o noches, vuelve al concepto automático.</div>`
           : `<div style="display:flex;flex-direction:column;gap:6px"><span style="font-size:14px;font-weight:600;color:var(--sub)">Concepto</span>
              <div class="concepto">${partesConcepto().length ? partesConcepto().map(([t, sug]) => `<span class="${sug || st.revisar ? 'sug' : ''}">${esc(t)}</span>`).join('') : `<span class="sug">${esc(st.concepto || 'Elegí el tipo de gasto')}</span>`}
              <button class="enlace" id="g-editar">Editar</button></div>
@@ -585,7 +746,16 @@ async function vGasto() {
       if (!linea) { st.fecha = $('#g-fecha').value; st.importe = centavos($('#g-imp').value); }
       if (linea && st.ticket && $('#g-timp')) { const c = centavos($('#g-timp').value); st.ticket = { importe: c != null && c > 0 ? c : st.ticket.importe, fecha: $('#g-tfecha').value || st.ticket.fecha }; }
     };
-    const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm(); };
+    const tomar = async (e, deCamara = e.target.id === 'g-cam') => {
+      const f = e.target.files[0]; if (!f) return; leer();
+      const esFoto = !(f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+      if (deCamara && esFoto) {
+        const rec = await recortarFoto(f); if (!rec) return;
+        // La huella es la de la foto original, para seguir detectando el mismo archivo cargado dos veces.
+        st.archivo = rec.blob ? { tipo: 'img', blob: rec.blob, nombre: f.name || 'foto.jpg', paginas: 1, huella: await huellaDe(f) } : await prepararArchivo(f);
+      } else st.archivo = await prepararArchivo(f);
+      st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm();
+    };
     conectar('#g-cam', 'change', tomar); conectar('#g-img', 'change', tomar); conectar('#g-pdf', 'change', tomar);
     conectar('#g-sin', 'click', async () => {
       leer();
@@ -595,17 +765,22 @@ async function vGasto() {
     // Si ya hay comprobante, primero avisa que se va a reemplazar. El botón del aviso abre directamente la cámara o los archivos.
     document.querySelectorAll('[data-reemp]').forEach(b => b.addEventListener('click', () => { leer(); avisoReemplazo(b.dataset.reemp, tomar); }));
     conectar('#g-pg', 'click', () => { leer(); st.todasPaginas = !st.todasPaginas; pintarForm(); });
+    conectar('#g-rec', 'click', async () => { leer(); const rec = await recortarFoto(st.archivo.blob); if (!rec || !rec.blob) return; st.archivo = { ...st.archivo, blob: rec.blob }; pintarForm(); });
     document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => {
       leer(); st.tipo = b.dataset.t; st.mas = false;
+      if (st.conceptoManual) { st.conceptoManual = false; st.personas = 1; st.noches = null; }
       if (esPropina && COMIDAS.includes(st.tipo) && !st.nota.trim()) st.nota = 'propina';
-      if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm();
+      st.concepto = armarConcepto(); pintarForm();
     }));
     conectar('#g-mas', 'click', () => { leer(); st.mas = !st.mas; pintarForm(); });
-    document.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', () => { leer(); st.personas = +b.dataset.n; if (!st.conceptoManual) st.concepto = armarConcepto(); pintarForm(); }));
+    document.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', () => { leer(); if (st.conceptoManual) { st.conceptoManual = false; st.noches = null; } st.personas = +b.dataset.n; st.concepto = armarConcepto(); pintarForm(); }));
     document.querySelectorAll('[data-pago]').forEach(b => b.addEventListener('click', () => { leer(); st.pago = b.dataset.pago; pintarForm(); }));
-    conectar('#g-conc', 'input', () => { st.conceptoManual = true; });
+    conectar('#g-conc', 'input', () => {
+      st.conceptoManual = true;
+      document.querySelectorAll('[data-n],[data-no]').forEach(b => { b.classList.remove('si'); b.setAttribute('aria-pressed', 'false'); });
+    });
     conectar('#g-editar', 'click', () => { leer(); st.concepto = armarConcepto() || st.concepto; st.conceptoManual = true; pintarForm(); setTimeout(() => $('#g-conc') && $('#g-conc').focus(), 50); });
-    document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); st.noches = +b.dataset.no; pintarForm(); }));
+    document.querySelectorAll('[data-no]').forEach(b => b.addEventListener('click', () => { leer(); if (st.conceptoManual) { st.conceptoManual = false; st.personas = 1; } st.noches = +b.dataset.no; st.concepto = armarConcepto(); pintarForm(); }));
     conectar('#g-imp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
     conectar('#g-imp', 'blur', e => { const c = centavos(e.target.value); if (c != null) e.target.value = pesos(c); });
     conectar('#g-timp', 'input', e => { e.target.value = e.target.value.replace(/[^0-9,.]/g, ''); });
@@ -630,12 +805,12 @@ async function vGasto() {
       if (!st.devolver && !st.tipo && !(st.conceptoManual && st.concepto.trim())) faltan.push('tipo de gasto'); // al desvincular, el consumo vuelve a revisar
       if (!linea && (!st.importe || st.importe <= 0)) faltan.push('importe');
       if (!linea && !st.fecha) faltan.push('fecha de pago');
-      if (!st.archivo && !st.sinComprobante && !editando) faltan.push('comprobante (o marcá "Sin comprobante")');
+      if (!st.archivo && !st.sinComprobante && !st.devolver) faltan.push('comprobante (o marcá "Sin comprobante")');
       if (faltan.length) { $('#g-err').textContent = 'Falta: ' + faltan.join(', ') + '.'; return; }
       // Dónde queda: los consumos del resumen no se mueven; el efectivo va a la rendición del período; la tarjeta, a Gastos sin rendir.
       let destino = st.rendicion;
       if (!linea && (!r || r.deResumen)) destino = st.pago === 'Efectivo' ? ((await rendicionDelPeriodo(st.fecha)) || {}).id || null : null;
-      const final = { id: st.id, rendicion: destino, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto() || st.concepto).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado, resumen: st.resumen || null, ticket: st.ticket || null, revisar: false, dudoso: false };
+      const final = { id: st.id, rendicion: destino, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto() || st.concepto).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, sinComprobante: !st.archivo && !!st.sinComprobante, todasPaginas: st.todasPaginas, creado: st.creado, resumen: st.resumen || null, ticket: st.ticket || null, revisar: false, dudoso: false };
       // ¿Este comprobante ya está cargado en otro gasto? Solo se revisa si cambió el comprobante, el importe o la fecha.
       const cambio = !editando || st.archivo !== editando.archivo || st.importe !== editando.importe || st.fecha !== editando.fecha || (st.ticket || {}).importe !== (editando.ticket || {}).importe;
       if (st.archivo && cambio) {
@@ -646,7 +821,7 @@ async function vGasto() {
       if (!linea && st.pago === 'Tarjeta' && !destino) {
         const c = await buscarConsumo(final);
         if (c && await confirmar(`Este gasto coincide con un consumo del resumen en "${c.r.destino}": ${fCorta(c.linea.fecha)} · ${c.linea.resumen.detalle} · $ ${pesos(c.linea.importe)}. ¿Es el mismo gasto? Si lo unís, en la planilla van la fecha y el importe del resumen.`, { titulo: 'Consumo del resumen', ok: 'Sí, unirlos', cancelar: 'No' })) {
-          await guardar('gastos', { ...c.linea, tipo: final.tipo, personas: final.personas, noches: final.noches, concepto: final.concepto, nota: final.nota, archivo: final.archivo, todasPaginas: final.todasPaginas, ticket: { fecha: final.fecha, importe: final.importe }, revisar: false, dudoso: false });
+          await guardar('gastos', { ...c.linea, tipo: final.tipo, personas: final.personas, noches: final.noches, concepto: final.concepto, nota: final.nota, archivo: final.archivo, sinComprobante: final.sinComprobante, todasPaginas: final.todasPaginas, ticket: { fecha: final.fecha, importe: final.importe }, revisar: false, dudoso: false });
           if (editando) await borrar('gastos', st.id);
           aviso(`Gasto unido al resumen en ${c.r.destino}`); return volver({ pago: 'Tarjeta' });
         }
@@ -767,7 +942,11 @@ async function buscarRepetido(g, excluir = null) {
   }
   const importes = x => [x.importe, x.ticket && x.ticket.importe].filter(v => v != null);
   const fechas = x => [x.fecha, x.ticket && x.ticket.fecha].filter(Boolean);
+  // Dos consumos distintos del resumen con igual fecha e importe son dos cargos reales (por ejemplo, dos taxis el mismo día).
+  // Por eso no se comparan entre sí. Y un gasto nuevo con tarjeta que coincide con un consumo todavía sin comprobante es de ese consumo.
+  const hayConsumoLibre = !g.resumen && g.pago === 'Tarjeta' && !g.rendicion && !!(await buscarConsumo(g));
   for (const o of otros) {
+    if (o.resumen && (g.resumen || hayConsumoLibre)) continue;
     const mismoImporte = importes(g).some(a => importes(o).includes(a));
     const fechaCerca = fechas(g).some(a => fechas(o).includes(a));
     if (mismoImporte && fechaCerca) return { otro: o, donde: donde(o), motivo: 'Ya hay un gasto con comprobante del mismo importe y fecha' };
