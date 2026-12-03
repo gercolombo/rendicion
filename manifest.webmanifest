@@ -1,6 +1,6 @@
 {
-  "name": "Rendición de gastos",
-  "short_name": "Rendición",
+  "name": "Viajes ACSA",
+  "short_name": "Viajes ACSA",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

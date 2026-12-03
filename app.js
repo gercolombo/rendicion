@@ -1,8 +1,9 @@
-/* Rendición de gastos — prototipo v12
+/* Rendición de gastos — prototipo v13
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
+const VERSION_APP = '13'; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
   'Alquiler de vehículo', 'Peaje', 'Mantenimiento del vehículo', 'Propina', 'Regalo empresarial', 'Otros'];
@@ -72,7 +73,7 @@ function encabezado({ titulo, sub = '', atras = null, ajustes = false, usuario =
     : `<button class="icono" id="ajustes" aria-label="Mis datos">${ICONO_AJUSTES}</button>`;
   return `<header class="top"><div class="fila">
     ${atras ? `<button class="icono" id="atras" aria-label="Volver">${ICONO_ATRAS}</button>` : (ajustes ? botonAjustes : '<span></span>')}
-    <div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"></div></div>
+    <div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"><span class="ver">v${VERSION_APP}</span></div></div>
     <h1>${esc(titulo)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</header>`;
 }
 function confirmar(mensaje, { titulo = 'Advertencia', ok = 'Sí, continuar', cancelar = 'Cancelar' } = {}) {
@@ -259,7 +260,7 @@ async function vDatos() {
 function itemGasto(g, i = null) {
   const comp = g.archivo ? (g.archivo.tipo === 'pdf' ? `PDF${g.archivo.paginas > 1 ? `, ${g.archivo.paginas} págs.` : ''}` : 'foto') : 'sin comprobante';
   const pago = g.rendicion ? '' : ` · ${g.pago === 'Efectivo' ? 'efectivo' : 'tarjeta'}`;
-  return `<li><button data-g="${g.id}">${i != null ? `<div class="num">${i + 1}</div>` : ''}<div class="txt"><b class="${g.revisar ? 'sug' : ''}">${esc(g.concepto || 'Gasto')}</b><span>${fCorta(g.fecha)} · ${comp}${pago}${g.revisar || g.dudoso ? ' · <span class="revisar">para revisar</span>' : ''}</span></div><div class="imp">$ ${pesos(g.importe)}</div></button></li>`;
+  return `<li><button data-g="${g.id}">${i != null ? `<div class="num">${i + 1}</div>` : ''}<div class="txt"><b class="${g.revisar ? 'sug' : ''}">${esc(g.concepto || 'Gasto')}</b><span>${fCorta(g.fecha)} · ${comp}${pago}</span>${g.revisar || g.dudoso ? '<span class="revisar">Para revisar</span>' : ''}</div><div class="imp">$ ${pesos(g.importe)}</div></button></li>`;
 }
 async function vInicio() {
   if (!CONFIG) return cambiar('datos');
@@ -274,19 +275,21 @@ async function vInicio() {
       <button class="btn" id="i-gasto">+ Cargar gasto</button>
       <label class="btn sec" style="cursor:pointer">Cargar resumen<input type="file" accept="application/pdf,.pdf" id="i-resumen" class="oculto"></label>
     </div>
-    <section><h2>Gastos sin rendir${sinRendir.length ? ` (${sinRendir.length})` : ''}</h2>
-      ${sinRendir.length ? `<ul class="lista">${sinRendir.map(g => itemGasto(g)).join('')}</ul>` : '<div class="vacio">No tenés gastos sin rendir.</div>'}
-      <div class="nota">Los gastos con tarjeta esperan acá hasta que cargues el resumen. Los de efectivo pasan solos a la rendición del período.</div>
-    </section>
     <section><h2>Rendiciones</h2>
       ${rs.length ? `<ul class="lista">${rs.map(r => {
         const g = gs.filter(x => x.rendicion === r.id);
         const tot = g.reduce((a, x) => a + x.importe, 0), rev = g.filter(x => x.revisar || x.dudoso).length;
-        return `<li><button data-r="${r.id}"><div class="txt"><b>${esc(r.destino)}</b><span>Vence ${fCorta(r.vencimiento)} · ${g.length} gastos${rev ? ` · <span class="revisar">${rev} para revisar</span>` : ''}${r.enviada ? ' · enviada' : ''}</span></div><div class="imp">$ ${pesos(tot)}</div></button></li>`;
+        return `<li><button data-r="${r.id}"><div class="txt"><b>${esc(r.destino)}</b><span>Vence ${fCorta(r.vencimiento)} · ${g.length} gastos${r.enviada ? ' · enviada' : ''}</span>${rev ? `<span class="revisar">${rev} para revisar</span>` : ''}</div><div class="imp">$ ${pesos(tot)}</div></button></li>`;
       }).join('')}</ul>` : '<div class="vacio">Todavía no tenés rendiciones. Se crean al cargar el resumen de la tarjeta.</div>'}
       <button class="enlace" id="i-nueva" style="align-self:flex-start">Crear una rendición sin resumen</button>
     </section>
+    <section class="abajo"><h2>Gastos sin rendir${sinRendir.length ? ` (${sinRendir.length})` : ''}</h2>
+      ${sinRendir.length ? `<ul class="lista">${sinRendir.map(g => itemGasto(g)).join('')}</ul>` : '<div class="vacio">No tenés gastos sin rendir.</div>'}
+      <div class="nota">Los gastos con tarjeta esperan acá hasta que cargues el resumen. Los de efectivo pasan solos a la rendición del período.</div>
+    </section>
   </main>`;
+  // Las rendiciones arriba; los gastos sin rendir, más abajo, aprovechando el alto de la pantalla.
+  const alto = $('header.top').offsetHeight; $('main').style.minHeight = `calc(100vh - ${alto}px)`;
   conectar('#ajustes', 'click', () => ir('datos'));
   conectar('#i-gasto', 'click', () => ir('gasto', { pagoInicial: 'Tarjeta' }));
   conectar('#i-resumen', 'change', cargarResumen);
@@ -435,6 +438,23 @@ function mostrarPrevia(archivo) {
   }).catch(() => { const t = caja.querySelector('.cargando'); if (t) t.textContent = `PDF: ${archivo.nombre}`; });
 }
 
+// Tipos de archivo de cada botón del comprobante.
+const ENTRADAS = { cam: 'accept="image/*" capture="environment"', img: 'accept="image/*"', pdf: 'accept="application/pdf,.pdf"' };
+const TEXTO_REEMP = { cam: 'Sacar otra foto', img: 'Elegir otra imagen', pdf: 'Elegir otro PDF' };
+function avisoReemplazo(tipo, tomar) {
+  const f = document.createElement('div'); f.className = 'modal-fondo';
+  f.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="mr-t">
+    <h3 id="mr-t">Reemplazar comprobante</h3>
+    <p>Este gasto ya tiene un comprobante. Si cargás otro, el actual se borra y no se puede recuperar. Si ya no tenés el original, no vas a poder volver a sacarle una foto.</p>
+    <div class="grid2"><button class="btn sec chico" id="mr-no">Cancelar</button>
+      <label class="btn chico" style="cursor:pointer">${TEXTO_REEMP[tipo]}<input type="file" ${ENTRADAS[tipo]} class="oculto" id="mr-arch"></label></div></div>`;
+  document.body.appendChild(f);
+  abrirCapa(() => f.remove());
+  f.querySelector('#mr-no').addEventListener('click', () => cerrarCapa());
+  f.querySelector('#mr-no').focus();
+  f.querySelector('#mr-arch').addEventListener('change', e => { const archivo = e.target.files[0]; cerrarCapa(); if (archivo) tomar({ target: { files: [archivo] } }); });
+}
+
 // ---------- Cargar / editar gasto ----------
 async function vGasto() {
   const editando = vista.gid ? await uno('gastos', vista.gid) : null;
@@ -488,21 +508,24 @@ async function vGasto() {
       ${linea ? `<div class="tarjeta" style="display:flex;flex-direction:column;gap:6px">
         <div class="nota" style="font-weight:600;color:var(--sub)">Del resumen de la tarjeta</div>
         <div class="fila-dato"><span>${fCorta(linea.fecha)} · ${esc(linea.detalle)}</span><b>$ ${pesos(linea.importe)}</b></div>
+        ${st.ticket ? `<div class="nota">Unido a tu gasto del ${fCorta(st.ticket.fecha)} por $ ${pesos(st.ticket.importe)}.</div>
+        <button class="btn sec chico" id="g-separar">Desvincular: devolver a Gastos sin rendir</button>` : ''}
       </div>` : ''}
       ${problemas.length ? `<div class="aviso caja-revisar"><b>Para revisar</b><ul>${problemas.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-        ${editando.dudoso ? '<div>En la planilla van la fecha y el importe del resumen. Si cargaste mal tu ticket, corregilo en "3 · Datos". Si el ticket no es de este consumo, tocá "Este comprobante no es de este gasto".</div>' : ''}
+        ${editando.dudoso ? '<div>En la planilla van la fecha y el importe del resumen. Si cargaste mal tu ticket, corregilo en "3 · Datos". Si el ticket no es de este consumo, tocá "Desvincular".</div>' : ''}
         <div>Cuando esté bien, tocá <b>Guardar gasto</b> y deja de figurar para revisar.</div></div>` : ''}
       <section><h2>1 · Comprobante</h2>
         ${vistaPrevia(st.archivo, st.sinComprobante || (editando && !st.archivo) ? 'Sin comprobante' : 'Todavía no cargaste el comprobante')}
         ${st.archivo && st.archivo.tipo === 'pdf' && st.archivo.paginas > 1 ? `<div class="nota">${st.archivo.copias ? `Las ${st.archivo.paginas} páginas parecen copias (original, duplicado…): se incluye solo la primera.` : `Se incluyen las ${st.archivo.paginas} páginas.`} <button class="enlace" id="g-pg">${st.todasPaginas ? 'Incluir solo la primera' : 'Incluir todas'}</button></div>` : ''}
         <div class="grid2">
-          <label class="op op-arch">Sacar foto<input type="file" accept="image/*" capture="environment" id="g-cam" class="oculto"></label>
-          <label class="op op-arch">Imagen o captura<input type="file" accept="image/*" id="g-img" class="oculto"></label>
-          <label class="op op-arch">PDF<input type="file" accept="application/pdf,.pdf" id="g-pdf" class="oculto"></label>
+          ${st.archivo
+            ? '<button class="op" data-reemp="cam">Sacar foto</button><button class="op" data-reemp="img">Imagen o captura</button><button class="op" data-reemp="pdf">PDF</button>'
+            : `<label class="op op-arch">Sacar foto<input type="file" ${ENTRADAS.cam} id="g-cam" class="oculto"></label>
+          <label class="op op-arch">Imagen o captura<input type="file" ${ENTRADAS.img} id="g-img" class="oculto"></label>
+          <label class="op op-arch">PDF<input type="file" ${ENTRADAS.pdf} id="g-pdf" class="oculto"></label>`}
           <button class="op" id="g-sin">Sin comprobante</button>
         </div>
         ${linea && !st.archivo && enBolsa ? `<button class="btn sec chico" id="g-elegir">Elegir de Gastos sin rendir (${enBolsa})</button>` : ''}
-        ${linea && st.archivo && st.ticket ? '<button class="enlace" id="g-separar" style="align-self:flex-start">Este comprobante no es de este gasto</button>' : ''}
       </section>
       <section><h2>2 · Tipo de gasto</h2>
         ${esPropina ? '<div class="nota">Propina: elegí si fue almuerzo o cena.</div>' : ''}
@@ -541,7 +564,13 @@ async function vGasto() {
     };
     const tomar = async e => { const f = e.target.files[0]; if (!f) return; leer(); st.archivo = await prepararArchivo(f); st.sinComprobante = false; st.todasPaginas = !st.archivo.copias; pintarForm(); };
     conectar('#g-cam', 'change', tomar); conectar('#g-img', 'change', tomar); conectar('#g-pdf', 'change', tomar);
-    conectar('#g-sin', 'click', () => { leer(); st.archivo = null; st.ticket = null; st.sinComprobante = true; pintarForm(); });
+    conectar('#g-sin', 'click', async () => {
+      leer();
+      if (st.archivo && !await confirmar('Se va a quitar el comprobante que ya cargaste. Si no tenés el original, no lo vas a poder recuperar.', { titulo: 'Quitar comprobante', ok: 'Quitar' })) return;
+      st.archivo = null; st.ticket = null; st.sinComprobante = true; pintarForm();
+    });
+    // Si ya hay comprobante, primero avisa que se va a reemplazar. El botón del aviso abre directamente la cámara o los archivos.
+    document.querySelectorAll('[data-reemp]').forEach(b => b.addEventListener('click', () => { leer(); avisoReemplazo(b.dataset.reemp, tomar); }));
     conectar('#g-pg', 'click', () => { leer(); st.todasPaginas = !st.todasPaginas; pintarForm(); });
     document.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => {
       leer(); st.tipo = b.dataset.t; st.mas = false;
@@ -561,11 +590,14 @@ async function vGasto() {
     conectar('#atras', 'click', () => volver());
     conectar('#g-elegir', 'click', () => ir('elegir', { gid: st.id }));
     conectar('#g-separar', 'click', async () => {
-      if (!await confirmar('El comprobante vuelve a Gastos sin rendir y este gasto queda sin comprobante.', { titulo: 'Separar comprobante', ok: 'Separar' })) return;
+      if (!await confirmar('Tu gasto vuelve a Gastos sin rendir, con su fecha, importe, tipo y comprobante. Este consumo del resumen queda sin comprobante, para revisar.', { titulo: 'Desvincular', ok: 'Desvincular' })) return;
       const actual = await uno('gastos', st.id);
+      if (!actual || !actual.ticket) return;
       await guardar('gastos', { ...aSinRendir(actual, actual.ticket), id: id() });
-      await guardar('gastos', { ...actual, archivo: null, ticket: null, revisar: true, dudoso: false });
-      aviso('Comprobante separado'); cambiar('gasto', { rid: vista.rid, gid: st.id });
+      // El consumo vuelve a la sugerencia que sale del resumen, para revisar.
+      const sug = sugerirTipo({ detalle: actual.resumen.detalle, fecha: actual.fecha, n: actual.resumen.n }, [], new Map());
+      await guardar('gastos', { ...actual, tipo: sug.tipo, personas: sug.personas || 1, noches: null, concepto: sug.concepto, nota: sug.nota || '', archivo: null, ticket: null, revisar: true, dudoso: false });
+      aviso('Gasto devuelto a Gastos sin rendir'); cambiar('gasto', { rid: vista.rid, gid: st.id });
     });
     conectar('#g-borrar', 'click', async () => { if (!await confirmar('¿Eliminar este gasto?', { ok: 'Eliminar' })) return; await borrar('gastos', st.id); aviso('Gasto eliminado'); volver({ pago: st.pago }); });
     conectar('#g-guardar', 'click', async () => {
@@ -580,6 +612,15 @@ async function vGasto() {
       let destino = st.rendicion;
       if (!linea && (!r || r.deResumen)) destino = st.pago === 'Efectivo' ? ((await rendicionDelPeriodo(st.fecha)) || {}).id || null : null;
       const final = { id: st.id, rendicion: destino, tipo: st.tipo, personas: st.personas, noches: st.noches, concepto: (st.conceptoManual ? st.concepto : armarConcepto() || st.concepto).trim(), importe: st.importe, fecha: st.fecha, pago: st.pago, nota: st.nota.trim(), archivo: st.archivo, todasPaginas: st.todasPaginas, creado: st.creado, resumen: st.resumen || null, ticket: st.ticket || null, revisar: false, dudoso: false };
+      // Un gasto con tarjeta cargado después del resumen: si coincide con un consumo sin comprobante, ofrece unirlos.
+      if (!linea && st.pago === 'Tarjeta' && !destino) {
+        const c = await buscarConsumo(final);
+        if (c && await confirmar(`Este gasto coincide con un consumo del resumen en "${c.r.destino}": ${fCorta(c.linea.fecha)} · ${c.linea.resumen.detalle} · $ ${pesos(c.linea.importe)}. ¿Es el mismo gasto? Si lo unís, en la planilla van la fecha y el importe del resumen.`, { titulo: 'Consumo del resumen', ok: 'Sí, unirlos', cancelar: 'No' })) {
+          await guardar('gastos', { ...c.linea, tipo: final.tipo, personas: final.personas, noches: final.noches, concepto: final.concepto, nota: final.nota, archivo: final.archivo, todasPaginas: final.todasPaginas, ticket: { fecha: final.fecha, importe: final.importe }, revisar: false, dudoso: false });
+          if (editando) await borrar('gastos', st.id);
+          aviso(`Gasto unido al resumen en ${c.r.destino}`); return volver({ pago: 'Tarjeta' });
+        }
+      }
       await guardar('gastos', final);
       const rDest = destino && destino !== vista.rid ? await uno('rendiciones', destino) : null;
       aviso(linea ? 'Gasto guardado' : rDest ? `Gasto guardado en ${rDest.destino}` : !destino ? 'Gasto guardado en Gastos sin rendir' : 'Gasto guardado');
@@ -680,6 +721,22 @@ async function vAsignar() {
 }
 
 // ---------- Cargar el resumen y armar la rendición ----------
+// Consumo sin comprobante (de una rendición del resumen todavía no enviada) que coincide con un ticket nuevo.
+// Mismo criterio que al cargar el resumen: importe hasta 15 % distinto, fecha hasta 4 días, y nunca posterior al cierre.
+async function buscarConsumo(t) {
+  const rs = (await todos('rendiciones')).filter(r => r.deResumen && !r.enviada);
+  if (!rs.length) return null;
+  const gs = await todos('gastos'); let mejor = null;
+  for (const r of rs) {
+    if (dias(t.fecha) > dias(r.cierre) + 1 || (r.cierreAnterior && dias(t.fecha) <= dias(r.cierreAnterior) - 60)) continue;
+    for (const l of gs) {
+      if (l.rendicion !== r.id || !l.resumen || l.archivo || l.ticket || /PROPINA/i.test(l.resumen.detalle) || l.importe <= 0) continue;
+      const dd = Math.abs(dias(l.fecha) - dias(t.fecha)), di = Math.abs(l.importe - t.importe) / l.importe;
+      if (dd <= 4 && di <= 0.15) { const p = di * 100 + dd * 2; if (!mejor || p < mejor.p) mejor = { linea: l, r, p }; }
+    }
+  }
+  return mejor;
+}
 const dias = iso => Math.round(Date.parse(iso + 'T12:00:00Z') / 864e5);
 const diaSiguiente = iso => new Date(Date.parse(iso + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
 const enPeriodo = (fecha, r) => fecha <= r.cierre && (!r.cierreAnterior || fecha > r.cierreAnterior);
@@ -1124,12 +1181,12 @@ const esApp = () => window.matchMedia('(display-mode: standalone)').matches || n
 const esIphone = () => /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const ICONO_COMPARTIR_IOS = '<svg width="20" height="24" viewBox="0 0 20 24" fill="none" stroke="#0A84FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Compartir" role="img"><path d="M10 2v13M5.5 6.5 10 2l4.5 4.5"/><path d="M6.5 10H4a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 4 22h12a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 16 10h-2.5"/></svg>';
 async function vInstalar() {
-  const listo = `<div class="ok">✓ Listo, la app quedó instalada. Abrila desde el ícono naranja <b>Rendición</b> en la pantalla de inicio de tu celular.</div>`;
+  const listo = `<div class="ok">✓ Listo, la app quedó instalada. Abrila desde el ícono naranja <b>Viajes ACSA</b> en la pantalla de inicio de tu celular.</div>`;
   const iphone = `<p class="inst-txt">En iPhone se instala desde Safari, en 3 pasos:</p>
     <ol class="inst-pasos">
       <li>Tocá el botón <b>Compartir</b> ${ICONO_COMPARTIR_IOS} (abajo en el centro, o arriba a la derecha en iPad).</li>
       <li>Bajá un poco y elegí <b>Agregar a inicio</b>.</li>
-      <li>Tocá <b>Agregar</b>. Después abrila desde el ícono naranja <b>Rendición</b>.</li>
+      <li>Tocá <b>Agregar</b>. Después abrila desde el ícono naranja <b>Viajes ACSA</b>.</li>
     </ol>
     <div class="nota">Si no ves el botón Compartir, abrí este enlace en Safari.</div>`;
   const android = `<p class="inst-txt">Instalala desde el menú de Chrome:</p>
@@ -1138,9 +1195,9 @@ async function vInstalar() {
       <li>En Chrome, tocá los tres puntos <b>⋮</b> arriba a la derecha.</li>
       <li>Elegí <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>, y confirmá con <b>Instalar</b>.</li>
     </ol>
-    <div class="nota">Si el menú dice <b>Abrir app</b>, ya la tenés instalada: abrila desde el ícono naranja <b>Rendición</b>.</div>`;
+    <div class="nota">Si el menú dice <b>Abrir app</b>, ya la tenés instalada: abrila desde el ícono naranja <b>Viajes ACSA</b>.</div>`;
   const boton = `<p class="inst-txt">Tocá el botón para instalarla en tu celular. Tarda unos segundos.</p><button class="btn" id="in-instalar">Instalar la app</button>`;
-  $('#app').innerHTML = `<header class="top"><div class="fila"><span></span><div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"></div></div><h1>Instalá la app</h1><div class="sub">Rendición de gastos</div></header>
+  $('#app').innerHTML = `<header class="top"><div class="fila"><span></span><div class="logo"><img src="logo-blanco.svg" alt="ACSA Mining"><span class="ver">v${VERSION_APP}</span></div></div><h1>Instalá la app</h1><div class="sub">Viajes ACSA · Rendición de gastos</div></header>
   <main>
     <div class="inst"><img src="icon-192.png" alt="Ícono de la app" class="inst-ico">
       ${vista.instalada ? listo : esIphone() ? iphone : avisoInstalar ? boton : vista.esperando ? '<p class="inst-txt">Preparando la instalación…</p>' : android}
@@ -1185,6 +1242,6 @@ async function vInstalar() {
     if (!avisoInstalar) setTimeout(() => { if (vista.nombre === 'instalar' && vista.esperando) { vista.esperando = false; pintar(); } }, 3000);
     return;
   }
-  $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p></div>`;
+  $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p><span class="portada-ver">Versión ${VERSION_APP}</span></div>`;
   setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 2500);
 })();
