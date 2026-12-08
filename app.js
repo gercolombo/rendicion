@@ -1,9 +1,9 @@
-/* Rendición de gastos — prototipo v15
+/* Rendición de gastos — prototipo v17
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '15';
+const VERSION_APP = '17';
 const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
@@ -1171,8 +1171,8 @@ async function vListo() {
   // Lo que se edita queda en la vista, para no perderlo si la pantalla se vuelve a pintar.
   if (vista.texto == null) {
     vista.texto = 'Estimados,\n\n' + (vista.totT
-      ? `Envío rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
-      : `Envío rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n${CONFIG.nombre}\n\n--\n${GENERADO}`;
+      ? `Envío para su revisión y aprobación la rendición correspondiente al resumen con vencimiento ${fCorta(r.vencimiento)}, por un total de $ ${pesos(vista.totT)}.` + (vista.totE ? `\nGastos en efectivo: $ ${pesos(vista.totE)}.` : '')
+      : `Envío para su revisión y aprobación la rendición de gastos en efectivo por un total de $ ${pesos(vista.totE)}.`) + `\n\nSaludos,\n\n--\n${GENERADO}`;
   }
   if (vista.asunto == null) vista.asunto = `${r.destino}, ${CONFIG.nombre}`;
   const adjuntos = a.map(f => new File([f.blob], f.nombre, { type: 'application/pdf' }));
@@ -1208,13 +1208,15 @@ async function vListo() {
     $('#l-err').textContent = '';
     if (compartir) {
       // Los celulares solo permiten compartir como respuesta directa al toque.
-      try { await navigator.share({ files: adjuntos, title: vista.asunto, text: vista.texto }); }
+      try { await navigator.share({ files: adjuntos, title: vista.asunto, text: vista.texto }); await marcarEnviada(); }
       catch (err) { if (err.name !== 'AbortError') $('#l-err').textContent = 'No se pudo compartir: ' + err.message; }
     } else {
-      a.forEach(descargar);
+      a.forEach(descargar); await marcarEnviada();
       location.href = `mailto:?subject=${encodeURIComponent(vista.asunto)}&body=${encodeURIComponent(vista.texto)}`;
     }
   });
+  // Queda "enviada" en Mis rendiciones. Los gastos en efectivo nuevos ya no se suman solos a esta rendición.
+  const marcarEnviada = async () => { const x = await uno('rendiciones', r.id); if (x && !x.enviada) { x.enviada = true; await guardar('rendiciones', x); r.enviada = true; } };
   conectar('#l-enviada', 'click', async () => {
     if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
     const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
