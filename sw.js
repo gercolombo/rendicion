@@ -1,10 +1,11 @@
 // Service worker: guarda la app para usarla sin señal y recibe archivos compartidos (Android).
-const VERSION = 'rendicion-v17';
+const VERSION = 'rendicion-v18';
 const ARCHIVOS = [
   './', './index.html', './app.js', './manifest.webmanifest',
   './pdf-lib.min.js', './pdfjs.min.js', './pdfjs.worker.min.js',
   './logo-blanco.svg', './logo-color.svg', './logo-planilla.png',
-  './icon-192.png', './icon-512.png', './apple-touch-icon.png'
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+  './mandibula.webp', './mandibula-quieta.webp'
 ];
 
 self.addEventListener('install', e => {

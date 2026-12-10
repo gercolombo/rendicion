@@ -1,9 +1,9 @@
-/* Rendición de gastos — prototipo v17
+/* Rendición de gastos — prototipo v18
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '17';
+const VERSION_APP = '18';
 const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
@@ -227,10 +227,25 @@ async function pintar() {
   await f();
 }
 
+// ---------- Recordatorio del resumen (día 5 de cada mes) ----------
+// Sin un servidor, la app no puede mandar notificaciones con el celular cerrado. Por eso arma un evento que se repite el día 5
+// en Google Calendar, que avisa aunque la app esté cerrada. Además, desde el día 5, Inicio muestra un aviso hasta que cargues el resumen del mes.
+function enlaceRecordatorio() {
+  const d = new Date(); let a = d.getFullYear(), m = d.getMonth() + 1;
+  if (d.getDate() >= 5) { m++; if (m > 12) { m = 1; a++; } }
+  const f = `${a}${String(m).padStart(2, '0')}05`;
+  const q = new URLSearchParams({
+    action: 'TEMPLATE', text: 'Pedir el resumen de la tarjeta a Administración',
+    details: 'Recordatorio de Viajes ACSA: ya puede estar listo el resumen de la tarjeta. Pedíselo a Administración y cargalo en la app.',
+    dates: `${f}T090000/${f}T091500`, ctz: 'America/Argentina/Buenos_Aires', recur: 'RRULE:FREQ=MONTHLY;BYMONTHDAY=5' });
+  return 'https://calendar.google.com/calendar/render?' + q.toString();
+}
+
 // ---------- Mis datos ----------
 async function vDatos() {
   const c = CONFIG || {};
   const primera = !CONFIG;
+  const conRecordatorio = await kvGet('recordatorio');
   $('#app').innerHTML = encabezado({ titulo: 'Mis datos', sub: primera ? 'Se cargan una sola vez' : 'Podés cambiarlos cuando quieras', atras: !primera }) + `
   <main>
     <div class="nota"><span class="req">*</span> Obligatorio</div>
@@ -243,9 +258,15 @@ async function vDatos() {
       <div class="firma" id="d-firma-prev">${c.firma ? '<img id="d-firma-img" alt="Firma">' : 'Vista previa de la firma'}</div>
       <label class="btn sec chico" style="cursor:pointer">Elegir archivo de la firma<input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" id="d-firma-arch" class="oculto"></label>
     </section>
+    ${primera ? '' : `<section><h2>Recordatorio del resumen</h2>
+      <div class="nota">El día 5 de cada mes, el celular te avisa que pidas el resumen de la tarjeta a Administración, aunque la app esté cerrada. Se abre Google Calendar con el evento armado: solo tocá Guardar.</div>
+      ${conRecordatorio ? '<div class="ok">✓ Ya lo agregaste. Si lo borraste del calendario, podés agregarlo de nuevo.</div>' : ''}
+      <a class="btn sec chico" id="d-recordar" href="${esc(enlaceRecordatorio())}" target="_blank" rel="noopener" style="text-decoration:none">Agregar a Google Calendar</a>
+    </section>`}
     <div class="err" id="d-err"></div>
     <button class="btn" id="d-guardar">Guardar</button>
   </main>`;
+  conectar('#d-recordar', 'click', () => { kvSet('recordatorio', hoy()); });
   let firma = c.firma || null;
   if (firma) $('#d-firma-img').src = URL.createObjectURL(firma);
   conectar('#d-tarjeta', 'input', e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); });
@@ -279,8 +300,14 @@ async function vInicio() {
   const gs = await todos('gastos');
   const sinRendir = ordenar(gs.filter(g => !g.rendicion));
   const bandeja = (await kvGet('bandeja')) || [];
+  // Desde el día 5, si todavía no cargaste el resumen que vence este mes.
+  const mes = hoy().slice(0, 7), avisoResumen = +hoy().slice(8, 10) >= 5 && !rs.some(r => r.deResumen && (r.vencimiento || '').slice(0, 7) === mes) && (await kvGet('avisoResumen')) !== mes;
+  const conRecordatorio = await kvGet('recordatorio');
   $('#app').innerHTML = encabezado({ titulo: 'Mis rendiciones', ajustes: true, usuario: CONFIG.nombre }) + `
   <main>
+    ${avisoResumen ? `<div class="aviso" style="display:flex;flex-direction:column;gap:10px">Ya puede estar listo el resumen de la tarjeta de este mes: pedíselo a Administración.
+      <button class="btn sec chico" id="i-pedido">Ya lo pedí</button>
+      ${conRecordatorio ? '' : `<a class="enlace" id="i-recordar" href="${esc(enlaceRecordatorio())}" target="_blank" rel="noopener" style="align-self:flex-start">Avisarme el día 5 de cada mes con Google Calendar</a>`}</div>` : ''}
     ${bandeja.length ? `<button class="btn sec" id="i-bandeja">${bandeja.length === 1 ? 'Cargar el archivo compartido' : `Cargar ${bandeja.length} archivos compartidos`}</button>` : ''}
     <div class="grid2">
       <button class="btn" id="i-gasto">+ Cargar gasto</button>
@@ -305,6 +332,8 @@ async function vInicio() {
   conectar('#i-gasto', 'click', () => ir('gasto', { pagoInicial: 'Tarjeta' }));
   conectar('#i-resumen', 'change', cargarResumen);
   conectar('#i-nueva', 'click', () => ir('nueva'));
+  conectar('#i-pedido', 'click', async () => { await kvSet('avisoResumen', mes); pintar(); });
+  conectar('#i-recordar', 'click', () => { kvSet('recordatorio', hoy()); });
   conectar('#i-bandeja', 'click', () => ir('asignar'));
   document.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => ir('gasto', { gid: b.dataset.g })));
   document.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => ir('rendicion', { rid: b.dataset.r, pago: 'Tarjeta' })));
@@ -1218,7 +1247,7 @@ async function vListo() {
   // Queda "enviada" en Mis rendiciones. Los gastos en efectivo nuevos ya no se suman solos a esta rendición.
   const marcarEnviada = async () => { const x = await uno('rendiciones', r.id); if (x && !x.enviada) { x.enviada = true; await guardar('rendiciones', x); r.enviada = true; } };
   conectar('#l-enviada', 'click', async () => {
-    if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Asegurate de haber enviado el correo.', { ok: 'Borrar fotos' })) return;
+    if (!await confirmar('Se van a borrar las fotos y PDF de los comprobantes de esta rendición. Esta acción no se puede deshacer.\n\nAntes de seguir, verificá en Outlook que el correo salió (que no quedó en la Bandeja de salida) y que le llegó al destinatario.', { ok: 'Borrar fotos' })) return;
     const gs = (await todos('gastos')).filter(g => g.rendicion === r.id);
     for (const g of gs) { if (g.archivo) { g.archivo = null; g.archivoBorrado = true; await guardar('gastos', g); } }
     r.enviada = true; await guardar('rendiciones', r); aviso('Rendición marcada como enviada'); volverA('inicio');
@@ -1485,6 +1514,6 @@ async function vInstalar() {
     if (!avisoInstalar) setTimeout(() => { if (vista.nombre === 'instalar' && vista.esperando) { vista.esperando = false; pintar(); } }, 3000);
     return;
   }
-  $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p><span class="portada-ver">Versión ${VERSION_APP}</span></div>`;
+  $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p><picture class="mandibula" aria-hidden="true"><source srcset="mandibula-quieta.webp" media="(prefers-reduced-motion: reduce)"><img src="mandibula.webp" alt="" width="160" height="138"></picture><span class="portada-ver">Versión ${VERSION_APP}</span></div>`;
   setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 2500);
 })();
