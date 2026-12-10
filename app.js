@@ -1,9 +1,9 @@
-/* Rendición de gastos — prototipo v18
+/* Rendición de gastos — prototipo v19
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '18';
+const VERSION_APP = '19';
 const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
@@ -1515,5 +1515,5 @@ async function vInstalar() {
     return;
   }
   $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p><picture class="mandibula" aria-hidden="true"><source srcset="mandibula-quieta.webp" media="(prefers-reduced-motion: reduce)"><img src="mandibula.webp" alt="" width="160" height="138"></picture><span class="portada-ver">Versión ${VERSION_APP}</span></div>`;
-  setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 2500);
+  setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 3000);
 })();
