@@ -1,9 +1,9 @@
-/* Rendición de gastos — prototipo v19
+/* Rendición de gastos — prototipo v20
    Todo funciona en el celular: datos en IndexedDB, PDF con pdf-lib, sin servidores. */
 'use strict';
 
 // ---------- Constantes ----------
-const VERSION_APP = '19';
+const VERSION_APP = '20';
 const GENERADO = `Generado con la aplicación de rendición de gastos de ACSA Mining, V${VERSION_APP}`; // se muestra en la portada y debajo del logo; cambiarla junto con VERSION de sw.js
 const TIPOS_TOP = ['Combustible', 'Cena', 'Almuerzo', 'Hotel', 'Puesto sanitario', 'Remís o taxi'];
 const TIPOS_RESTO = ['Desayuno', 'Almuerzo con cliente', 'Cena con cliente', 'Refrigerio', 'Pasaje',
@@ -190,7 +190,11 @@ let capa = null;          // cierra el visor o aviso abierto
 let alVolver = null;      // cambios para la pantalla a la que se vuelve
 const estado = (n, datos, d) => ({ n, d, datos, s: SESION });
 const nivel = () => (history.state && history.state.s === SESION ? history.state.d : -1);
-function mostrar(nombre, datos = {}, extra = {}) { vista = { nombre, ...datos, ...extra }; window.scrollTo(0, 0); pintar(); }
+let actualizacionLista = false; // hay una versión nueva esperando: se aplica al volver a Inicio
+function mostrar(nombre, datos = {}, extra = {}) {
+  if (actualizacionLista && nombre === 'inicio' && !capa) { actualizacionLista = false; location.reload(); return; }
+  vista = { nombre, ...datos, ...extra }; window.scrollTo(0, 0); pintar();
+}
 // Abre una pantalla encima de la actual.
 function ir(nombre, datos = {}, extra = {}) {
   const d = nivel() + 1; history.pushState(estado(nombre, datos, d), '');
@@ -467,13 +471,13 @@ const URLS_FOTO = new WeakMap();
 const urlFoto = blob => { if (!URLS_FOTO.has(blob)) URLS_FOTO.set(blob, URL.createObjectURL(blob)); return URLS_FOTO.get(blob); };
 function vistaPrevia(archivo, textoVacio) {
   if (!archivo) return `<div class="preview" id="g-prev">${esc(textoVacio)}</div>`;
-  if (archivo.tipo === 'img') return `<div class="preview foto" id="g-prev"><img alt="Foto del comprobante" src="${urlFoto(archivo.blob)}"></div>`;
+  if (archivo.tipo === 'img') return `<button class="preview foto" id="g-prev" aria-label="Ver la foto en pantalla completa"><img alt="Foto del comprobante" src="${urlFoto(archivo.blob)}"><span class="etq">Foto · tocá para ampliar</span></button>`;
   const mini = MINIATURAS.get(archivo.blob);
   return `<button class="preview pdf" id="g-prev" aria-label="Ver el PDF completo">${mini ? `<img class="mini" alt="Primera página del PDF" src="${mini}">` : '<span class="cargando">Armando la vista previa…</span>'}<span class="etq">PDF · ${archivo.paginas} ${archivo.paginas === 1 ? 'página' : 'páginas'} · tocá para verlo</span></button>`;
 }
 function mostrarPrevia(archivo) {
   const caja = $('#g-prev'); if (!caja || !archivo) return;
-  if (archivo.tipo === 'img') return;
+  if (archivo.tipo === 'img') return caja.addEventListener('click', () => verFoto({ nombre: archivo.nombre, blob: archivo.blob }));
   caja.addEventListener('click', () => verPdf({ nombre: archivo.nombre, blob: archivo.blob }));
   if (!caja.querySelector('.cargando')) return; // la miniatura ya estaba hecha
   miniaturaPdf(archivo.blob).then(url => {
@@ -1254,40 +1258,127 @@ async function vListo() {
   });
 }
 
-// Visor de PDF dentro de la app (pdf.js). Dibuja cada página cuando se acerca a la pantalla.
-async function verPdf(f) {
+// Zoom con los dedos solo dentro del visor (no agranda toda la pantalla): pellizcar para acercar,
+// arrastrar para mover y doble toque para acercar o volver al tamaño original.
+function zoomable(area, cont, { maxS = 6 } = {}) {
+  let s = 1, x = 0, y = 0, vx = 0, vy = 0, anim = 0, ultimo = null, pinza = null, movio = false, toque = { t: 0, x: 0, y: 0 };
+  const ptrs = new Map();
+  const limitar = () => {
+    const aw = area.clientWidth, ah = area.clientHeight, W = cont.offsetWidth * s, H = cont.offsetHeight * s;
+    x = W <= aw ? (aw - W) / 2 : Math.min(0, Math.max(aw - W, x));
+    y = H <= ah ? (ah - H) / 2 : Math.min(0, Math.max(ah - H, y));
+  };
+  const aplicar = () => { limitar(); cont.style.transform = `translate(${x}px, ${y}px) scale(${s})`; };
+  const zoomEn = (ns, px, py) => { ns = Math.min(maxS, Math.max(1, ns)); x = px - (px - x) * ns / s; y = py - (py - y) * ns / s; s = ns; aplicar(); };
+  const rel = e => { const r = area.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const iniciarPinza = () => {
+    const [a, b] = [...ptrs.values()];
+    pinza = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, s, x, y };
+  };
+  area.addEventListener('pointerdown', e => {
+    cancelAnimationFrame(anim); area.setPointerCapture(e.pointerId);
+    const p = rel(e); ptrs.set(e.pointerId, p);
+    if (ptrs.size === 1) { ultimo = { ...p, t: performance.now() }; movio = false; vx = vy = 0; }
+    if (ptrs.size === 2) { iniciarPinza(); movio = true; }
+    area.classList.add('tocado');
+  });
+  area.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    const p = rel(e); ptrs.set(e.pointerId, p);
+    if (ptrs.size >= 2 && pinza) {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const ns = Math.min(maxS, Math.max(1, pinza.s * d / pinza.d));
+      s = ns; x = mx - (pinza.mx - pinza.x) * ns / pinza.s; y = my - (pinza.my - pinza.y) * ns / pinza.s; aplicar();
+    } else if (ptrs.size === 1 && ultimo) {
+      const dx = p.x - ultimo.x, dy = p.y - ultimo.y, t = performance.now(), dt = Math.max(1, t - ultimo.t);
+      if (Math.abs(dx) + Math.abs(dy) > 3) movio = true;
+      x += dx; y += dy; vx = dx / dt; vy = dy / dt; ultimo = { ...p, t }; aplicar();
+    }
+  });
+  const soltar = e => {
+    if (!ptrs.has(e.pointerId)) return;
+    const p = ptrs.get(e.pointerId); ptrs.delete(e.pointerId);
+    if (ptrs.size === 1) { const q = [...ptrs.values()][0]; ultimo = { ...q, t: performance.now() }; pinza = null; vx = vy = 0; return; }
+    if (ptrs.size) return;
+    pinza = null;
+    const t = performance.now();
+    if (!movio && e.type === 'pointerup') {
+      // Doble toque: acerca donde tocaste, o vuelve al tamaño original.
+      if (t - toque.t < 320 && Math.hypot(p.x - toque.x, p.y - toque.y) < 30) { zoomEn(s > 1.05 ? 1 : 2.5, p.x, p.y); toque.t = 0; return; }
+      toque = { t, x: p.x, y: p.y };
+    }
+    if (t - (ultimo ? ultimo.t : 0) > 80) return;
+    // Inercia al soltar después de arrastrar.
+    let prev = t;
+    const paso = ahora => {
+      const dt = ahora - prev; prev = ahora; x += vx * dt; y += vy * dt; vx *= .94; vy *= .94; aplicar();
+      if (Math.abs(vx) + Math.abs(vy) > .02) anim = requestAnimationFrame(paso);
+    };
+    anim = requestAnimationFrame(paso);
+  };
+  area.addEventListener('pointerup', soltar); area.addEventListener('pointercancel', soltar);
+  area.addEventListener('wheel', e => {
+    e.preventDefault(); const p = rel(e);
+    if (e.ctrlKey) zoomEn(s * Math.exp(-e.deltaY / 200), p.x, p.y); else { x -= e.deltaX; y -= e.deltaY; aplicar(); }
+  }, { passive: false });
+  return { aplicar };
+}
+function abrirVisor(f) {
   const hoja = document.createElement('div'); hoja.className = 'visor';
   hoja.setAttribute('role', 'dialog'); hoja.setAttribute('aria-modal', 'true'); hoja.setAttribute('aria-label', f.nombre);
-  hoja.innerHTML = `<div class="visor-barra"><button class="visor-cerrar" aria-label="Cerrar">${ICONO_CERRAR}</button><b>${esc(f.nombre)}</b></div><div class="visor-pags"><div class="visor-msg">Abriendo…</div></div>`;
+  hoja.innerHTML = `<div class="visor-barra"><button class="visor-cerrar" aria-label="Cerrar">${ICONO_CERRAR}</button><b>${esc(f.nombre)}</b></div>
+    <div class="visor-zoom"><div class="visor-cont"><div class="visor-msg">Abriendo…</div></div><span class="visor-ayuda">Pellizcá para acercar · doble toque para ampliar</span></div>`;
   document.body.appendChild(hoja); document.body.style.overflow = 'hidden';
-  let abierto = true, obs = null;
+  const v = { hoja, area: hoja.querySelector('.visor-zoom'), cont: hoja.querySelector('.visor-cont'), abierto: true, alCerrar: [] };
   // El botón Atrás del celular cierra el visor en vez de cambiar de pantalla.
-  abrirCapa(() => { abierto = false; if (obs) obs.disconnect(); hoja.remove(); document.body.style.overflow = ''; });
+  abrirCapa(() => { v.abierto = false; v.alCerrar.forEach(fn => fn()); hoja.remove(); document.body.style.overflow = ''; });
   hoja.querySelector('.visor-cerrar').addEventListener('click', () => cerrarCapa());
   hoja.querySelector('.visor-cerrar').focus();
-  const cont = hoja.querySelector('.visor-pags');
+  v.zoom = zoomable(v.area, v.cont); v.zoom.aplicar();
+  return v;
+}
+// Visor de fotos: la foto entra entera en la pantalla y se puede ampliar.
+async function verFoto(f) {
+  const v = abrirVisor(f), img = new Image(); img.alt = 'Foto del comprobante'; img.draggable = false;
+  img.src = urlFoto(f.blob);
+  try { await img.decode(); } catch (e) { v.cont.innerHTML = '<div class="visor-msg">No se pudo abrir la foto.</div>'; return; }
+  if (!v.abierto) return;
+  const encajar = () => {
+    const aw = v.area.clientWidth - 16, ah = v.area.clientHeight - 16, k = Math.min(aw / img.naturalWidth, ah / img.naturalHeight);
+    img.style.width = Math.round(img.naturalWidth * k) + 'px'; img.style.height = Math.round(img.naturalHeight * k) + 'px'; v.zoom.aplicar();
+  };
+  v.cont.innerHTML = ''; v.cont.appendChild(img); encajar();
+  window.addEventListener('resize', encajar); v.alCerrar.push(() => window.removeEventListener('resize', encajar));
+}
+// Visor de PDF dentro de la app (pdf.js). Dibuja cada página cuando se acerca a la pantalla.
+async function verPdf(f) {
+  const v = abrirVisor(f), cont = v.cont;
+  let obs = null; v.alCerrar.push(() => { if (obs) obs.disconnect(); });
+  cont.classList.add('pags');
   try {
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs.worker.min.js';
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), isEvalSupported: false }).promise;
-    if (!abierto) return;
+    if (!v.abierto) return;
     cont.innerHTML = '';
-    const ancho = Math.min(cont.clientWidth - 24, 900), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ancho = Math.min(v.area.clientWidth - 24, 900), dpr = Math.min(window.devicePixelRatio || 1, 2);
     const dibujar = async hoja => {
       const pag = await pdf.getPage(+hoja.dataset.p);
-      const vp = pag.getViewport({ scale: ancho / pag.getViewport({ scale: 1 }).width * dpr });
+      // Con más resolución que la pantalla, para que se lea bien al acercar.
+      const base = pag.getViewport({ scale: 1 }).width, vp = pag.getViewport({ scale: Math.min(ancho * dpr * 2, 2400) / base });
       const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
       await pag.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
       hoja.appendChild(c);
     };
-    obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { obs.unobserve(e.target); dibujar(e.target); } }), { root: cont, rootMargin: '800px 0px' });
+    obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { obs.unobserve(e.target); dibujar(e.target); } }), { root: v.area, rootMargin: '800px 0px' });
     for (let i = 1; i <= pdf.numPages; i++) {
-      const v = (await pdf.getPage(i)).getViewport({ scale: 1 });
+      const tam = (await pdf.getPage(i)).getViewport({ scale: 1 });
       const hoja = document.createElement('div'); hoja.className = 'visor-hoja'; hoja.dataset.p = i;
-      hoja.style.width = ancho + 'px'; hoja.style.aspectRatio = `${v.width} / ${v.height}`;
+      hoja.style.width = ancho + 'px'; hoja.style.aspectRatio = `${tam.width} / ${tam.height}`;
       cont.appendChild(hoja); obs.observe(hoja);
     }
     const pie = document.createElement('div'); pie.className = 'visor-msg'; pie.textContent = pdf.numPages === 1 ? '1 página' : `${pdf.numPages} páginas`; cont.appendChild(pie);
-  } catch (err) { cont.innerHTML = `<div class="visor-msg">No se pudo abrir el PDF: ${esc(err.message)}</div>`; }
+    v.zoom.aplicar();
+  } catch (err) { cont.innerHTML = `<div class="visor-msg">No se pudo abrir el PDF: ${esc(err.message)}</div>`; v.zoom.aplicar(); }
 }
 function descargar(f) {
   const url = URL.createObjectURL(f.blob);
@@ -1491,10 +1582,20 @@ async function vInstalar() {
   CONFIG = (await kvGet('config')) || null;
   if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch (e) { } }
   if ('serviceWorker' in navigator) {
-    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); }
-    // Al llegar una versión nueva, recarga una vez para usarla.
+    let reg = null;
+    try { reg = await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn(e); }
+    // Busca una versión nueva al abrir y cada vez que volvés a la app: Android suele dejarla abierta en segundo plano
+    // y, al volver, no la carga de nuevo, así que sin esto la versión nueva podía tardar mucho en llegar.
+    let ultimaBusqueda = 0;
+    const buscarVersion = () => { if (!reg || Date.now() - ultimaBusqueda < 60000) return; ultimaBusqueda = Date.now(); reg.update().catch(() => { }); };
+    buscarVersion();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') buscarVersion(); });
+    // Al llegar una versión nueva, recarga una vez para usarla. Si estás cargando algo, espera a que vuelvas a Inicio para no perderlo.
     let recargada = false;
-    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!recargada) { recargada = true; location.reload(); } });
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (recargada) return;
+      if (vista.nombre === 'inicio' && !capa) { recargada = true; location.reload(); } else actualizacionLista = true;
+    });
   }
   const params = new URLSearchParams(location.search);
   if (params.get('compartido')) {
