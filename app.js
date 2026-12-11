@@ -1616,5 +1616,5 @@ async function vInstalar() {
     return;
   }
   $('#app').innerHTML = `<div class="portada"><img src="logo-color.svg" alt="ACSA Mining"><p>Aplicación para rendición de gastos de ACSA Mining</p><picture class="mandibula" aria-hidden="true"><source srcset="mandibula-quieta.webp" media="(prefers-reduced-motion: reduce)"><img src="mandibula.webp" alt="" width="160" height="138"></picture><span class="portada-ver">Versión ${VERSION_APP}</span></div>`;
-  setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 3000);
+  setTimeout(() => cambiar(CONFIG ? 'inicio' : 'datos'), 4000);
 })();
